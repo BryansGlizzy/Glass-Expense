@@ -2,17 +2,29 @@ import { wrapSocket } from '../e2ee/socket';
 import { runDueSubscriptions } from '../e2ee/subscriptions';
 import { maintainInvoices } from '../invoice/maintain';
 import { scheduleSnapshotRefresh } from '../e2ee/reportSnapshot';
+import AccountModeModal from './AccountModeModal';
 import React, { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { LogOut, Home, ShieldAlert, Menu, X, Settings as SettingsIcon, CreditCard, Terminal } from 'lucide-react';
+import { LogOut, Home, ShieldAlert, Menu, X, Settings as SettingsIcon, CreditCard, Terminal, LayoutGrid, Puzzle } from 'lucide-react';
+import { loadEnabledAddons } from '../addons/registry';
+import type { AddonSummary } from '../addons/types';
 import { motion, AnimatePresence } from 'motion/react';
 import { io, Socket } from 'socket.io-client';
 
 export default function Layout() {
   const { user, token, logout } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [enabledAddons, setEnabledAddons] = useState<AddonSummary[]>([]);
+  const [appSwitcherOpen, setAppSwitcherOpen] = useState(false);
   const location = useLocation();
+
+  React.useEffect(() => {
+    if (!token) return;
+    loadEnabledAddons()
+      .then(list => setEnabledAddons(list.filter(a => a.enabled)))
+      .catch(() => {});
+  }, [token]);
 
   const toggleMenu = () => setIsMobileMenuOpen(!isMobileMenuOpen);
   const closeMenu = () => setIsMobileMenuOpen(false);
@@ -88,6 +100,46 @@ export default function Layout() {
             
             {/* Desktop Navigation */}
             <div className="hidden md:flex items-center space-x-6">
+              {enabledAddons.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setAppSwitcherOpen(v => !v)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-sm text-gray-200 transition-colors"
+                    title="Switch App"
+                  >
+                    <LayoutGrid className="w-4 h-4 text-[#7c3bed]" />
+                    <span>Apps</span>
+                  </button>
+                  {appSwitcherOpen && (
+                    <div
+                      onMouseLeave={() => setAppSwitcherOpen(false)}
+                      className="absolute right-0 mt-2 w-64 rounded-2xl bg-[#1c172d] border border-white/10 shadow-2xl p-2 z-50"
+                    >
+                      <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                        Installed Apps
+                      </div>
+                      {enabledAddons.map(a => (
+                        <Link
+                          key={a.id}
+                          to={a.routePrefix}
+                          onClick={() => setAppSwitcherOpen(false)}
+                          className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 transition-colors"
+                        >
+                          <div className="w-8 h-8 rounded-lg bg-[#7c3bed]/20 text-[#7c3bed] flex items-center justify-center shrink-0">
+                            <Puzzle className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-white truncate">{a.name}</div>
+                            <div className="text-[11px] text-gray-400 truncate">{a.routePrefix}</div>
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="text-sm text-gray-400">
                 Logged in as <span className="text-white font-medium">{user?.username}</span>
               </div>
@@ -201,6 +253,28 @@ export default function Layout() {
               </div>
 
               <div className="p-6 flex-1 space-y-8 overflow-y-auto">
+                {enabledAddons.length > 0 && (
+                  <div className="space-y-2.5">
+                    <p className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.2em] px-1">Installed Apps</p>
+                    {enabledAddons.map(a => (
+                      <Link
+                        key={a.id}
+                        to={a.routePrefix}
+                        onClick={closeMenu}
+                        className="flex items-center space-x-3 p-3.5 rounded-2xl bg-[#7c3bed]/15 border border-[#7c3bed]/30 hover:bg-[#7c3bed]/25 transition-all active:scale-[0.98]"
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-[#7c3bed]/25 text-[#c4b5fd] flex items-center justify-center shrink-0">
+                          <Puzzle className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-medium text-white truncate">{a.name}</div>
+                          <div className="text-[11px] text-gray-400 truncate">{a.routePrefix}</div>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+
                 <div className="space-y-3">
                   <p className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.2em] px-1">Account</p>
                   <div className="bg-white/5 border border-white/5 rounded-2xl p-4 flex items-center gap-3">
@@ -292,6 +366,7 @@ export default function Layout() {
           </>
         )}
       </AnimatePresence>
+      <AccountModeModal />
     </div>
   );
 }

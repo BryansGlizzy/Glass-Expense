@@ -1,0 +1,17 @@
+{
+  "id": "hello",
+  "name": "Hello Addon",
+  "shortName": "Hello",
+  "version": "1.0.0",
+  "description": "Minimal reference GlassExpense addon demonstrating standalone PWA routing, Job Tabs, and a server proxy route.",
+  "routePrefix": "/apps/hello",
+  "pwa": {
+    "themeColor": "#121317",
+    "backgroundColor": "#121317"
+  },
+  "entry": {
+    "client": "dist/client/index.js",
+    "server": "dist/server/index.js"
+  },
+  "permissions": ["jobs:read", "app_records:read_write"]
+}

@@ -7,8 +7,11 @@ import { api, cached, invalidate, prime, getSession, getJobKey, requireJobKey, H
 import type { JobIntake } from '../invoice/intake';
 
 // ── Plaintext shapes (what the encrypted blobs contain) ──────────────────────
+export type LedgerType = 'client_job' | 'vehicle' | 'overhead' | 'subscriptions' | 'general';
+
 export interface JobBlob {
   title: string; description: string | null; mode: 'expense' | 'budget';
+  ledger_type?: LedgerType | null;
   client_name: string | null; client_address: string | null; client_email: string | null;
   /** Added by Invoicing 2.0; older blobs simply lack them (see emptyJobBlob). Every copy of this shape must carry them (blobOf in handlers/jobs.ts, server/agent-core.ts). */
   client_phone: string | null; intake: JobIntake | null;
@@ -24,14 +27,14 @@ export interface SubscriptionBlob {
 }
 
 export const emptyJobBlob = (): JobBlob => ({
-  title: '', description: null, mode: 'expense', client_name: null, client_address: null, client_email: null, client_phone: null, intake: null, job_rate: 0,
+  title: '', description: null, mode: 'expense', ledger_type: null, client_name: null, client_address: null, client_email: null, client_phone: null, intake: null, job_rate: 0,
   invoice_notes: null, invoice_tag: null, invoice_seq: null, invoice_number: null, google_sync_expenses: 0,
 });
 
 // ── Views (shape the UI expects) ─────────────────────────────────────────────
 export interface JobView extends JobBlob {
   id: string; created_by: string; owner_name?: string; is_archived: number; start_date: string | null; end_date: string | null;
-  created_at: string; updated_at: string; google_event_id?: string | null; role: 'owner' | 'member';
+  created_at: string; updated_at: string; google_event_id?: string | null; org_id?: string | null; role: 'owner' | 'member';
   total_expenses: number; total_income: number; locked?: boolean;
 }
 export interface ExpenseView extends ExpenseBlob {
@@ -80,7 +83,7 @@ const fetchJobRows = () => cached('jobs:rows', () => api<any[]>('GET', '/api/v2/
 async function decryptJobRow(row: any): Promise<Omit<JobView, 'total_expenses' | 'total_income'>> {
   const base = {
     id: row.id, created_by: row.created_by, owner_name: row.owner_name, is_archived: row.is_archived, start_date: row.start_date,
-    end_date: row.end_date, created_at: row.created_at, updated_at: row.updated_at, google_event_id: row.google_event_id, role: row.role,
+    end_date: row.end_date, created_at: row.created_at, updated_at: row.updated_at, google_event_id: row.google_event_id, org_id: row.org_id ?? null, role: row.role,
   };
   const key = row.enc ? await getJobKey(row.id) : null;
   if (!row.enc || !key) {
@@ -146,7 +149,12 @@ export async function getJob(id: string): Promise<JobView | null> {
   return (await listJobs()).find(j => j.id === id) ?? null;
 }
 
-export async function writeJob(jobId: string, blob: JobBlob, dates: { start_date: string | null; end_date: string | null }, opts: { create?: { jobKey: Uint8Array } } = {}) {
+export async function writeJob(
+  jobId: string,
+  blob: JobBlob,
+  dates: { start_date: string | null; end_date: string | null },
+  opts: { create?: { jobKey: Uint8Array; org_id?: string | null; member_keys?: Array<{ user_id: string; encrypted_key: string }> } } = {},
+) {
   const s = getSession();
   const key = opts.create?.jobKey ?? await requireJobKey(jobId);
   const body: any = {
@@ -157,7 +165,15 @@ export async function writeJob(jobId: string, blob: JobBlob, dates: { start_date
   };
   invalidate('jobs');
   if (opts.create) {
-    return api('POST', '/api/v2/jobs', { body: { id: jobId, ...body, key: await C.wrapJobKeyForSelf(s.keys.mk, opts.create.jobKey) } });
+    return api('POST', '/api/v2/jobs', {
+      body: {
+        id: jobId,
+        ...body,
+        key: await C.wrapJobKeyForSelf(s.keys.mk, opts.create.jobKey),
+        ...(opts.create.org_id ? { org_id: opts.create.org_id } : {}),
+        ...(opts.create.member_keys?.length ? { member_keys: opts.create.member_keys } : {}),
+      },
+    });
   }
   return api('PUT', `/api/v2/jobs/${jobId}`, { body });
 }

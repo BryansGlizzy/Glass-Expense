@@ -762,6 +762,116 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_job_users_user ON job_users (user_id);
 `);
 
+// ── Organization & Technician E2EE Sharing (Phase 1) ────────────────────────
+addColumn('jobs', 'org_id', 'TEXT');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS orgs (
+    id TEXT PRIMARY KEY,
+    name_enc TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    auto_adopt_jobs INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS org_members (
+    org_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'technician',
+    status TEXT NOT NULL DEFAULT 'pending',
+    joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (org_id, user_id),
+    FOREIGN KEY (org_id) REFERENCES orgs (id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS org_keys (
+    org_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    encrypted_org_key TEXT NOT NULL,
+    wrapped_by TEXT,
+    PRIMARY KEY (org_id, user_id),
+    FOREIGN KEY (org_id) REFERENCES orgs (id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS org_invites (
+    id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'technician',
+    token_hash TEXT UNIQUE NOT NULL,
+    created_by TEXT NOT NULL,
+    expires_at DATETIME NOT NULL,
+    used_by TEXT,
+    used_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (org_id) REFERENCES orgs (id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS job_assignments (
+    job_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    assigned_by TEXT NOT NULL,
+    assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (job_id, user_id),
+    FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id) REFERENCES orgs (id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members (user_id);
+  CREATE INDEX IF NOT EXISTS idx_job_assignments_org ON job_assignments (org_id);
+  CREATE INDEX IF NOT EXISTS idx_job_assignments_user ON job_assignments (user_id);
+`);
+
+// ── Modular Addon Platform (Phase 2) ────────────────────────────────────────
+db.exec(`
+  CREATE TABLE IF NOT EXISTS job_attachments (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    app_id TEXT NOT NULL DEFAULT 'core',
+    category TEXT NOT NULL DEFAULT 'general',
+    file_url TEXT NOT NULL,
+    mime_enc TEXT,
+    meta_enc TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS app_records (
+    id TEXT PRIMARY KEY,
+    app_id TEXT NOT NULL,
+    record_type TEXT NOT NULL,
+    scope_type TEXT NOT NULL, -- 'job' | 'org' | 'user'
+    scope_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    enc TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS installed_addons (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    manifest_json TEXT NOT NULL,
+    installed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments (job_id);
+  CREATE INDEX IF NOT EXISTS idx_app_records_lookup ON app_records (app_id, scope_type, scope_id, record_type);
+`);
+
 // Accounts registered before this release are on kdf_version 1; everything created from now on is v2.
 db.exec("UPDATE users SET kdf_version = 1 WHERE kdf_version IS NULL");
 db.exec("UPDATE users SET e2ee_version = 1 WHERE e2ee_version IS NULL");

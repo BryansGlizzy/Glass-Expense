@@ -1597,7 +1597,7 @@ export default function TaxCenter() {
                     ${calc.scheduleC.vehicleBreakdown.standardMileageDeduction.toFixed(2)}
                   </div>
                   <div className="mt-3">
-                    <label className="text-[11px] text-gray-400 block mb-1">Business Miles Driven in {taxYear}:</label>
+                    <label className="text-[11px] text-gray-400 block mb-1">Manual Business Miles in {taxYear}:</label>
                     <input
                       type="number"
                       value={profileSettings?.business_miles || ''}
@@ -1605,6 +1605,25 @@ export default function TaxCenter() {
                       placeholder="e.g. 12000"
                       className="w-full bg-[#121317] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white"
                     />
+                    {(calcData?.addonTax?.businessMiles ?? 0) > 0 && (
+                      <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-300 flex items-center justify-between">
+                        <span>Synced from Addons:</span>
+                        <span className="font-mono font-bold">+{Number(calcData.addonTax.businessMiles).toFixed(1)} mi</span>
+                      </div>
+                    )}
+                    {Array.isArray(calcData?.addonTax?.vehicles) && calcData.addonTax.vehicles.length > 0 && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-white/5 border border-white/10 space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                          Schedule C Part IV · Fleet ({taxYear})
+                        </div>
+                        {calcData.addonTax.vehicles.map((v: any) => (
+                          <div key={v.id} className="flex items-center justify-between text-[11px] text-gray-300">
+                            <span className="truncate pr-2">{v.name} ({v.businessUsePct}% biz)</span>
+                            <span className="font-mono text-white shrink-0">{Number(v.businessMiles || 0).toFixed(1)} mi</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -111,6 +111,11 @@ export const aad = {
   blob: (userId: string, name: string) => `blob|${userId}|${name}`,
   calendarTitle: (jobId: string) => `calendar-title|${jobId}`,
   jobShare: (jobId: string) => `job-share|${jobId}`,
+  orgName: (orgId: string) => `org-name|${orgId}`,
+  orgShare: (orgId: string) => `org-share|${orgId}`,
+  attachmentMeta: (jobId: string, id: string) => `attachment-meta|${jobId}|${id}`,
+  attachmentMime: (jobId: string, id: string) => `attachment-mime|${jobId}|${id}`,
+  appRecord: (appId: string, scopeType: string, scopeId: string, id: string) => `app-record|${appId}|${scopeType}|${scopeId}|${id}`,
   agentInbox: (jobId: string) => `agent-inbox|${jobId}`,
 };
 
@@ -222,6 +227,25 @@ export async function wrapJobKeyForMember(senderPrivatePkcs8: Uint8Array, recipi
 }
 export async function unwrapJobKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, jobId: string, wrapped: string): Promise<Uint8Array> {
   return open(await shareKey(myPrivatePkcs8, senderPublicSpki, jobId), fromB64(wrapped), aad.jobShare(jobId));
+}
+
+// ── Organization keys (same ECDH + HKDF + AES-GCM pattern as job keys) ───────
+export const generateOrgKey = (): Uint8Array => randomBytes(32);
+export const wrapOrgKeyForSelf = async (mk: CryptoKey, orgKey: Uint8Array): Promise<string> => toB64(await seal(mk, orgKey));
+export const unwrapOrgKeyForSelf = async (mk: CryptoKey, wrapped: string): Promise<Uint8Array> => open(mk, fromB64(wrapped));
+
+async function orgShareKey(privateKeyPkcs8: Uint8Array, otherPublicSpki: string, orgId: string): Promise<CryptoKey> {
+  const priv = await subtle().importKey('pkcs8', privateKeyPkcs8, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const pub = await subtle().importKey('spki', fromB64(otherPublicSpki), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await subtle().deriveBits({ name: 'ECDH', public: pub }, priv, 256));
+  return aesKey(await hkdf(shared, `glassexpense/org-share/v2|${orgId}`));
+}
+
+export async function wrapOrgKeyForMember(senderPrivatePkcs8: Uint8Array, recipientPublicSpki: string, orgId: string, orgKey: Uint8Array): Promise<string> {
+  return toB64(await seal(await orgShareKey(senderPrivatePkcs8, recipientPublicSpki, orgId), orgKey, aad.orgShare(orgId)));
+}
+export async function unwrapOrgKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, orgId: string, wrapped: string): Promise<Uint8Array> {
+  return open(await orgShareKey(myPrivatePkcs8, senderPublicSpki, orgId), fromB64(wrapped), aad.orgShare(orgId));
 }
 
 /** Human-comparable fingerprint of a public key, shown when approving an invitee (guards against key substitution). */

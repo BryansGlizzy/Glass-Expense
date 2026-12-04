@@ -2,6 +2,7 @@ import * as C from '../crypto';
 import { getSession, getJobKey } from '../session';
 import { ExpenseView, JobView, getBlob, setBlob, listJobs, listExpenses, listAllExpenses, uuid } from '../store';
 import { calculateTaxLiability, SCHEDULE_C_LINE_METADATA, ScheduleCLine, TaxYear, FilingStatus, EntityType } from '../../utils/taxCalculator';
+import { collectAddonTaxContributions } from '../../addons/registry';
 import { Route, ok, bad, NotFound } from './types';
 
 /**
@@ -211,6 +212,14 @@ export const taxRoutes: Route[] = [
     const selected = Array.isArray(settings.selected_job_ids) && settings.selected_job_ids.length > 0 ? new Set(settings.selected_job_ids) : null;
     const jobs = selected ? allJobs.filter(j => selected.has(j.id)) : allJobs;
 
+    const addonTax = await collectAddonTaxContributions(taxYear);
+    const vehicleBizRatioByJob = new Map<string, number>();
+    for (const v of addonTax.vehicles || []) {
+      if (v.linkedJobId && typeof v.businessUsePct === 'number' && v.businessUsePct > 0 && v.businessUsePct <= 100) {
+        vehicleBizRatioByJob.set(v.linkedJobId, v.businessUsePct / 100);
+      }
+    }
+
     let grossBusinessIncome = 0;
     const expensesByLine: Record<string, { total: number; count: number }> = Object.create(null); // null prototype: "__proto__" is just a key
     const vehicle = { gas: 0, maintenance: 0, insurance: 0, parkingAndTolls: 0 };
@@ -246,10 +255,11 @@ export const taxRoutes: Route[] = [
         expensesByLine[line].total += e.amount; expensesByLine[line].count += 1;
         if (line === 'line_9_vehicle') {
           const desc = (e.description || '').toLowerCase();
+          const bizRatio = vehicleBizRatioByJob.get(job.id) ?? 1;
           if (/toll|parking|meter|garage/i.test(desc)) vehicle.parkingAndTolls += e.amount;
-          else if (/insurance/i.test(desc)) vehicle.insurance += e.amount;
-          else if (/repair|maint|tire|oil|service/i.test(desc)) vehicle.maintenance += e.amount;
-          else vehicle.gas += e.amount;
+          else if (/insurance/i.test(desc)) vehicle.insurance += e.amount * bizRatio;
+          else if (/repair|maint|tire|oil|service/i.test(desc)) vehicle.maintenance += e.amount * bizRatio;
+          else vehicle.gas += e.amount * bizRatio;
         }
         transactions.push({ ...base, assigned_schedule_c_line: line, is_manually_assigned: manual });
       }
@@ -257,11 +267,12 @@ export const taxRoutes: Route[] = [
     transactions.sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
 
     const w2Forms = (await loadW2()).filter(w => Number(w.tax_year) === taxYear).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const totalBusinessMiles = (Number(settings.business_miles) || 0) + (Number(addonTax.businessMiles) || 0);
     const calculation = calculateTaxLiability({
       taxYear, filingStatus: settings.filing_status as FilingStatus, entityType: settings.entity_type as EntityType,
       scorpOfficerSalary: Number(settings.scorp_officer_salary) || 0, w2Forms, grossBusinessIncome,
       additionalGrossIncome: Number(settings.additional_gross_income) || 0, returnsAndAllowances: Number(settings.returns_and_allowances) || 0,
-      costOfGoodsSold: Number(settings.cost_of_goods_sold) || 0, expensesByLine, businessMiles: Number(settings.business_miles) || 0,
+      costOfGoodsSold: Number(settings.cost_of_goods_sold) || 0, expensesByLine, businessMiles: totalBusinessMiles,
       vehicleMethod: (settings.vehicle_deduction_method || 'auto_best') as any, homeOfficeSqft: Number(settings.home_office_sqft) || 0,
       actualVehicleReceipts: vehicle, selfEmployedHealthInsurance: Number(settings.self_employed_health_insurance) || 0,
       priorYearTaxLiability: Number(settings.prior_year_tax_liability) || 0, estimatedPaymentsMade: Number(settings.estimated_payments_made) || 0,
@@ -271,6 +282,7 @@ export const taxRoutes: Route[] = [
 
     return ok({
       success: true, calculation,
+      addonTax,
       jobsIncluded: jobs.map(j => ({ id: j.id, title: j.title, is_archived: j.is_archived, mode: j.mode, client_name: j.client_name, invoice_number: j.invoice_number, invoice_tag: j.invoice_tag })),
       jobBreakdown: [...breakdown.entries()].map(([jobId, s]) => ({ jobId, ...s, netProfit: s.income - s.expenses })),
       transactions, totalReceiptsCount, jobKeys: await wrappedKeysFor(jobs.map(j => j.id)),

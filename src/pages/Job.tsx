@@ -12,6 +12,7 @@ import { encryptFile, decryptFile } from '../utils/crypto';
 import { runLocalOcr } from '../utils/ocr';
 import { formatInvoiceNumber, formatInvoiceSequence } from '../utils/invoice';
 import BudgetTrendChart from '../components/BudgetTrendChart';
+import AddonJobPanels from '../components/AddonJobPanels';
 import {
   enqueuePendingExpense,
   getPendingExpensesForJob,
@@ -177,6 +178,7 @@ export default function Job() {
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editMode, setEditMode] = useState<'expense' | 'budget'>('expense');
+  const [editLedgerType, setEditLedgerType] = useState<'general' | 'vehicle' | 'overhead' | 'subscriptions'>('general');
   const [editStartDate, setEditStartDate] = useState('');
   const [editEndDate, setEditEndDate] = useState('');
   const [editSyncExpenses, setEditSyncExpenses] = useState(false);
@@ -681,6 +683,8 @@ export default function Job() {
     setEditTitle(job.title);
     setEditDescription(job.description || '');
     setEditMode(job.mode || 'expense');
+    const lt = (job as any).ledger_type;
+    setEditLedgerType(lt === 'vehicle' || lt === 'overhead' || lt === 'subscriptions' ? lt : 'general');
     setEditStartDate(job.start_date || '');
     setEditEndDate(job.end_date || '');
     setEditSyncExpenses(job.google_sync_expenses === 1);
@@ -724,6 +728,7 @@ export default function Job() {
           title: editTitle,
           description: editDescription,
           mode: editMode,
+          ledger_type: editMode === 'budget' ? 'client_job' : editLedgerType,
           start_date: editStartDate || null,
           end_date: editEndDate || null,
           google_sync_expenses: editSyncExpenses ? 1 : 0,
@@ -1270,12 +1275,13 @@ export default function Job() {
             )}
             {isBudget && (
               <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-400 text-xs font-bold uppercase tracking-wider rounded-lg border border-emerald-500/20">
-                Budget Mode
+                Job Mode
               </span>
             )}
           </div>
           <p className="text-gray-400 max-w-2xl whitespace-pre-wrap">{baseDescription}</p>
           <JobInvoicePanel job={job} canEdit={job.created_by === user?.id} onChanged={fetchJob} />
+          <AddonJobPanels job={job as any} onJobUpdated={fetchJob} />
           {aiNotes && (
             <div 
               onClick={() => {
@@ -2066,23 +2072,49 @@ export default function Job() {
                     </div>
 
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">Project Mode</label>
+                      <label className="block text-sm font-medium text-gray-300 mb-2">Tracking Mode</label>
                       <div className="flex bg-black/20 p-1 rounded-xl border border-white/10">
                         <button 
                           type="button" 
                           onClick={() => setEditMode('expense')} 
                           className={`flex-1 py-2 text-sm font-medium rounded-lg transition-all ${editMode === 'expense' ? 'bg-[#7c3bed] text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}
                         >
-                          Expense Tracking
+                          Expenses
                         </button>
                         <button 
                           type="button" 
                           onClick={() => setEditMode('budget')} 
                           className={`flex-1 py-2 text-sm font-medium rounded-lg transition-all ${editMode === 'budget' ? 'bg-emerald-500 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}
                         >
-                          Budget Management
+                          Jobs
                         </button>
                       </div>
+                      {editMode === 'expense' && (
+                        <div className="mt-3">
+                          <label className="block text-xs font-medium text-gray-400 mb-1.5">Expense Category</label>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {([
+                              ['general', 'General'],
+                              ['vehicle', 'Vehicle'],
+                              ['overhead', 'Overhead'],
+                              ['subscriptions', 'Subscriptions'],
+                            ] as const).map(([val, label]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() => setEditLedgerType(val)}
+                                className={`py-1.5 px-2 text-xs font-medium rounded-lg border transition-all ${
+                                  editLedgerType === val
+                                    ? 'bg-[#7c3bed]/20 border-[#7c3bed] text-white'
+                                    : 'bg-black/20 border-white/10 text-gray-400 hover:text-white'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Google Calendar Sync */}

@@ -22,9 +22,15 @@ export const IS_SAAS = process.env.MODE === 'saas';
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT_DIR, 'data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const UPDATES_DIR = path.join(DATA_DIR, 'updates');
+export const ADDONS_DIR = path.join(DATA_DIR, 'addons');
+export const LOCAL_ADDON_PATHS = (process.env.GE_LOCAL_ADDONS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean)
+  .map(p => path.resolve(p));
 export const DB_PATH = path.join(DATA_DIR, process.env.DB_NAME || 'data.db');
 
-for (const dir of [DATA_DIR, UPLOADS_DIR, UPDATES_DIR]) {
+for (const dir of [DATA_DIR, UPLOADS_DIR, UPDATES_DIR, ADDONS_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 

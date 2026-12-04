@@ -2,8 +2,10 @@ import * as C from '../crypto';
 import { parseInvoiceSequence } from '../../utils/invoice';
 import { api, getSession, getJobKey, requireJobKey, invalidate, ensureJobKeys, rememberJobKey, HttpError } from '../session';
 import {
-  JobBlob, JobView, emptyJobBlob, listJobs, getJob, writeJob, listExpenses, getBlob, uuid, encExpense, toExpenseBlob,
+  JobBlob, JobView, LedgerType, emptyJobBlob, listJobs, getJob, writeJob, listExpenses, getBlob, uuid, encExpense, toExpenseBlob,
 } from '../store';
+import { listOrgs, buildAutoAdoptMemberKeys } from '../orgs';
+import { getAccountPreferences } from '../preferences';
 import { nextInvoiceForTag } from '../invoice';
 import { normalizeSettings } from '../../invoice/settings';
 import { Route, Req, Res, ok, bad, NotFound, Forbidden } from './types';
@@ -19,8 +21,11 @@ const cleanIntake = (v: any): JobBlob['intake'] => {
 };
 const date = (v: any): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
 
+const VALID_LEDGER_TYPES: readonly LedgerType[] = ['client_job', 'vehicle', 'overhead', 'subscriptions', 'general'];
+const cleanLedgerType = (v: any): LedgerType | null => (VALID_LEDGER_TYPES.includes(v) ? v : null);
+
 const blobOf = (j: JobView): JobBlob => ({
-  title: j.title, description: j.description, mode: j.mode, client_name: j.client_name, client_address: j.client_address,
+  title: j.title, description: j.description, mode: j.mode, ledger_type: j.ledger_type ?? null, client_name: j.client_name, client_address: j.client_address,
   client_email: j.client_email, client_phone: j.client_phone ?? null, intake: j.intake ?? null, job_rate: j.job_rate, invoice_notes: j.invoice_notes, invoice_tag: j.invoice_tag,
   invoice_seq: j.invoice_seq, invoice_number: j.invoice_number, google_sync_expenses: j.google_sync_expenses,
 });
@@ -74,13 +79,42 @@ export const jobRoutes: Route[] = [
       invoiceNumber = next.invoiceNumber; seq = next.nextSeq;
     }
 
+    const jobMode: 'budget' | 'expense' = body.mode === 'budget' ? 'budget' : 'expense';
+    const ledgerType: LedgerType | null = cleanLedgerType(body.ledger_type) ?? (jobMode === 'budget' ? 'client_job' : null);
+
     const blob: JobBlob = {
-      ...emptyJobBlob(), title, description: clean(body.description, 100000), mode: body.mode === 'budget' ? 'budget' : 'expense',
+      ...emptyJobBlob(), title, description: clean(body.description, 100000), mode: jobMode, ledger_type: ledgerType,
       client_name: clean(body.client_name, 200), client_address: clean(body.client_address, 500), client_email: clean(body.client_email, 254),
       client_phone: clean(body.client_phone, 40), intake: cleanIntake(body.intake),
       job_rate: Number(body.job_rate) || 0, invoice_notes: clean(body.invoice_notes), invoice_tag: cleanTag, invoice_seq: seq, invoice_number: invoiceNumber,
     };
-    const result = await writeJob(id, blob, { start_date: date(body.start_date), end_date: date(body.end_date) }, { create: { jobKey } });
+
+    // If the user is in Organization mode with an active org, attach org_id; if it's a Job (budget mode)
+    // and auto_adopt_jobs is enabled, automatically ECDH-wrap jobKey for active org members.
+    let orgId: string | null = typeof body.org_id === 'string' ? body.org_id : null;
+    let memberKeys: Array<{ user_id: string; encrypted_key: string }> = [];
+    try {
+      const prefs = await getAccountPreferences();
+      if (!orgId && prefs.account_mode === 'organization') {
+        const orgs = await listOrgs();
+        const activeOrg = (prefs.active_org_id ? orgs.find(o => o.id === prefs.active_org_id && o.status === 'active') : null)
+          ?? orgs.find(o => o.status === 'active' && (o.role === 'owner' || o.role === 'admin'));
+        if (activeOrg) {
+          orgId = activeOrg.id;
+          if (jobMode === 'budget' && activeOrg.auto_adopt_jobs && body.auto_adopt !== false) {
+            memberKeys = await buildAutoAdoptMemberKeys(activeOrg.id, id, jobKey);
+          }
+        }
+      } else if (orgId && jobMode === 'budget' && body.auto_adopt !== false) {
+        const orgs = await listOrgs();
+        const target = orgs.find(o => o.id === orgId && o.status === 'active');
+        if (target?.auto_adopt_jobs) {
+          memberKeys = await buildAutoAdoptMemberKeys(target.id, id, jobKey);
+        }
+      }
+    } catch { /* non-blocking: job creation still succeeds */ }
+
+    const result = await writeJob(id, blob, { start_date: date(body.start_date), end_date: date(body.end_date) }, { create: { jobKey, org_id: orgId, member_keys: memberKeys } });
     rememberJobKey(id, jobKey);
     invalidate('jobs');
     const job = await getJob(id);
@@ -99,6 +133,7 @@ export const jobRoutes: Route[] = [
     if (body.title !== undefined) { next.title = clean(body.title, 200) || bad('Title cannot be empty'); }
     if (body.description !== undefined) next.description = clean(body.description, 100000);
     if (body.mode !== undefined) next.mode = body.mode === 'budget' ? 'budget' : 'expense';
+    if (body.ledger_type !== undefined) next.ledger_type = cleanLedgerType(body.ledger_type);
     if (body.client_name !== undefined) next.client_name = clean(body.client_name, 200);
     if (body.client_address !== undefined) next.client_address = clean(body.client_address, 500);
     if (body.client_email !== undefined) next.client_email = clean(body.client_email, 254);

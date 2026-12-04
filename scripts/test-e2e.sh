@@ -14,6 +14,7 @@ NODE_ENV=production MODE=saas PORT="$PORT" APP_URL="$TEST_BASE" DATA_DIR="$DATA_
 JWT_SECRET="$(openssl rand -base64 48 | tr -d '\n')" SERVER_WRAP_KEY="$(openssl rand -base64 32)" \
 EMAIL_CAPTURE_DIR="$DATA_DIR/mail" KDF_MIN_ITERATIONS=1000 RATE_LIMIT_MULTIPLIER=200 ADMIN_EMAIL=admin@example.com \
 AI_ALLOWED_HOSTS="localhost:3999,127.0.0.1:3999" INVOICE_EMAIL_DAILY_LIMIT=8 \
+GE_LOCAL_ADDONS="docs/examples/hello-addon" \
 SMTP_HOST= SMTP_USER= SMTP_PASS= FIREBASE_SERVICE_ACCOUNT_PATH=/nonexistent \
 GOOGLE_CLIENT_ID=x GOOGLE_CLIENT_SECRET=y GOOGLE_REDIRECT_URI="$TEST_BASE/cb" \
   npx tsx server/index.ts > "$LOG" 2>&1 &
@@ -25,7 +26,7 @@ curl -sf "$TEST_BASE/api/info" >/dev/null || { echo "Server failed to start:"; c
 
 status=0
 # Invoicing 2.0 (docs/DOCUMENTATION.md). The pure suites (invoice.*) need no server but run here so one command covers everything.
-for t in crypto server.e2ee client.e2ee migration examples reports agent agent.invoices ai.relay mailer invoice.e2ee invoice.core invoice.sheet invoice.sheetpdf invoice.logo invoice.ge invoice.dynamic invoice.detailsets invoice.ui; do
+for t in crypto server.e2ee orgs.e2ee addons.e2ee client.e2ee migration examples reports agent agent.invoices ai.relay mailer invoice.e2ee invoice.core invoice.sheet invoice.sheetpdf invoice.logo invoice.ge invoice.dynamic invoice.detailsets invoice.ui; do
   f="tests/$t.test.ts"; [ -f "$f" ] || f="tests/$t.test.tsx"
   echo "━━ $f"
   npx tsx "$f" 2>&1 | grep -v -i "deprecat" | grep -v "trace-deprecation" || true

@@ -617,3 +617,13 @@ Invoice totals alone **never** count as income. Income is created only when you 
 - The tax collected per payment is stored on the invoice and can be summed per period for remittance (`salesTaxCollected` in `src/invoice/salestax.ts`).
 
 This is bookkeeping logic, not tax advice. Users who charge sales tax should confirm the treatment with their accountant.
+
+---
+
+## Addon Tax Providers & Per-Vehicle Business-Use %
+
+Installed GlassExpense addons (such as **GE Automotive**) can register a client-side `TaxDataProvider` via `hooks.registerTaxProvider()` (see [ADDON_DEVELOPMENT.md](./ADDON_DEVELOPMENT.md)). During `GET /api/taxes/calculate`:
+
+1. **Auto-Synced Business Miles:** Annual business mileage logged in the addon is summed and added to manual `tax_settings.business_miles` for the IRS Standard Mileage comparison, and surfaced in Tax Center under **Method A: Standard Mileage**.
+2. **Per-Vehicle Business-Use Weighting:** If an addon reports vehicles with a `linkedJobId` (linked to a GE Vehicle Expense ledger) and `businessUsePct < 100`, actual `line_9_vehicle` expenses (`actualGasAndFuel`, `actualMaintenance`, `actualInsurance`) on that ledger are automatically weighted by `businessUsePct / 100` (while `parkingAndTolls` remain 100% deductible).
+3. **Schedule C Part IV Summary:** Per-vehicle mileage and business-use percentages are returned in `addonTax.vehicles` and displayed inside Tax Center.

@@ -24,6 +24,7 @@ interface Job {
   created_by: string;
   created_at: string;
   mode: 'expense' | 'budget';
+  ledger_type?: 'client_job' | 'vehicle' | 'overhead' | 'subscriptions' | 'general' | null;
   start_date?: string | null;
   end_date?: string | null;
   total_expenses: number;
@@ -68,6 +69,7 @@ export default function Dashboard() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [mode, setMode] = useState<'expense' | 'budget'>('expense');
+  const [ledgerType, setLedgerType] = useState<'general' | 'vehicle' | 'overhead' | 'subscriptions'>('general');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [joinJobId, setJoinJobId] = useState('');
@@ -179,7 +181,8 @@ export default function Dashboard() {
         body: JSON.stringify({ 
           title, 
           description, 
-          mode, 
+          mode,
+          ledger_type: mode === 'budget' ? 'client_job' : ledgerType,
           start_date: startDate ? startDate : null, 
           end_date: endDate ? endDate : null,
           invoice_tag: invoiceTag || null,
@@ -194,6 +197,7 @@ export default function Dashboard() {
         setTitle('');
         setDescription('');
         setMode('expense');
+        setLedgerType('general');
         setStartDate('');
         setEndDate('');
         setInvoiceTag('');
@@ -452,7 +456,7 @@ export default function Dashboard() {
                   <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider px-2 py-1">Type</div>
                   <button onClick={() => setModeFilter('all')} className={`w-full text-left px-2 py-1.5 rounded-lg text-sm transition-colors ${modeFilter === 'all' ? 'bg-[#7c3bed]/20 text-[#7c3bed]' : 'text-gray-300 hover:bg-white/5'}`}>All Jobs</button>
                   <button onClick={() => setModeFilter('expense')} className={`w-full text-left px-2 py-1.5 rounded-lg text-sm transition-colors ${modeFilter === 'expense' ? 'bg-[#7c3bed]/20 text-[#7c3bed]' : 'text-gray-300 hover:bg-white/5'}`}>Expenses Only</button>
-                  <button onClick={() => setModeFilter('budget')} className={`w-full text-left px-2 py-1.5 rounded-lg text-sm transition-colors ${modeFilter === 'budget' ? 'bg-[#7c3bed]/20 text-[#7c3bed]' : 'text-gray-300 hover:bg-white/5'}`}>Budgets Only</button>
+                  <button onClick={() => setModeFilter('budget')} className={`w-full text-left px-2 py-1.5 rounded-lg text-sm transition-colors ${modeFilter === 'budget' ? 'bg-[#7c3bed]/20 text-[#7c3bed]' : 'text-gray-300 hover:bg-white/5'}`}>Jobs Only</button>
                 </div>
                 <div className="p-2">
                   <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider px-2 py-1">Sort By</div>
@@ -539,11 +543,17 @@ export default function Dashboard() {
                   <div className="flex items-center gap-2">
                     {job.mode === 'budget' ? (
                       <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-400 text-[10px] font-bold uppercase tracking-wider rounded-lg border border-emerald-500/20">
-                        Budget
+                        Job
                       </span>
                     ) : (
                       <span className="px-2.5 py-1 bg-blue-500/10 text-blue-400 text-[10px] font-bold uppercase tracking-wider rounded-lg border border-blue-500/20">
-                        Expense
+                        {job.ledger_type === 'vehicle'
+                          ? 'Vehicle'
+                          : job.ledger_type === 'overhead'
+                          ? 'Overhead'
+                          : job.ledger_type === 'subscriptions'
+                          ? 'Subscriptions'
+                          : 'Expenses'}
                       </span>
                     )}
                     {job.google_event_id && (
@@ -724,26 +734,54 @@ export default function Dashboard() {
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-300 mb-3">Project Mode</label>
+                <label className="block text-sm font-medium text-gray-300 mb-3">Tracking Mode</label>
                 <div className="flex bg-black/20 p-1 rounded-xl border border-white/10">
                   <button
                     type="button"
                     onClick={() => setMode('expense')}
                     className={`flex-1 py-2.5 text-sm font-medium rounded-lg transition-all ${mode === 'expense' ? 'bg-[#1c172d] text-white shadow-md border border-white/5' : 'text-gray-500 hover:text-gray-300'}`}
                   >
-                    Expense Tracker
+                    Expenses
                   </button>
                   <button
                     type="button"
                     onClick={() => setMode('budget')}
                     className={`flex-1 py-2.5 text-sm font-medium rounded-lg transition-all ${mode === 'budget' ? 'bg-[#1c172d] text-white shadow-md border border-white/5' : 'text-gray-500 hover:text-gray-300'}`}
                   >
-                    Budget Tracker
+                    Jobs
                   </button>
                 </div>
                 <p className="mt-3 text-xs text-gray-500">
-                  {mode === 'budget' ? 'Track both income (+) and expenses (-) to monitor net cash flow.' : 'Traditional mode. Track out-of-pocket costs and expenses.'}
+                  {mode === 'budget'
+                    ? 'Two-way tracking: track income (+), invoices, and expenses (-) for a job or project.'
+                    : 'Spending-only tracker for expenses, service vehicles, overhead, or subscriptions.'}
                 </p>
+                {mode === 'expense' && (
+                  <div className="mt-3">
+                    <label className="block text-xs font-medium text-gray-400 mb-1.5">Expense Category</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {([
+                        ['general', 'General'],
+                        ['vehicle', 'Vehicle'],
+                        ['overhead', 'Overhead'],
+                        ['subscriptions', 'Subscriptions'],
+                      ] as const).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setLedgerType(val)}
+                          className={`py-1.5 px-2 text-xs font-medium rounded-lg border transition-all ${
+                            ledgerType === val
+                              ? 'bg-[#7c3bed]/20 border-[#7c3bed] text-white'
+                              : 'bg-black/20 border-white/10 text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex justify-end space-x-3 mt-8">
                 <button

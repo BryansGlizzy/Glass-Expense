@@ -56,7 +56,7 @@ export function registerDataRoutes(app: Express, io: Server) {
   // ── Jobs ──────────────────────────────────────────────────────────────────
   app.get('/api/v2/jobs', ...session, (req: any, res) => {
     res.json(db.prepare(`
-      SELECT j.id, j.created_by, u.username AS owner_name, j.is_archived, j.start_date, j.end_date, j.enc, j.google_event_id,
+      SELECT j.id, j.created_by, u.username AS owner_name, j.is_archived, j.start_date, j.end_date, j.enc, j.google_event_id, j.org_id,
              j.created_at, j.updated_at, CASE WHEN j.created_by = ? THEN 'owner' ELSE 'member' END AS role, l.title_enc AS my_label
       FROM jobs j LEFT JOIN users u ON u.id = j.created_by
       LEFT JOIN job_calendar_labels l ON l.job_id = j.id AND l.user_id = ?
@@ -78,13 +78,34 @@ export function registerDataRoutes(app: Express, io: Server) {
       const key = envelope(`v2.${String(b.key ?? '')}`, 'key', 4096).slice(3);
       const start = isoDate(b.start_date, 'start_date'), end = isoDate(b.end_date, 'end_date');
       const label = b.calendar_title_enc ? envelope(b.calendar_title_enc, 'calendar_title_enc', 4096) : null;
+      const orgId = b.org_id ? (isUuid(b.org_id) ? b.org_id : (() => { throw new ValidationError('org_id must be a UUID'); })()) : null;
+      if (orgId) {
+        const membership = db.prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ? AND status = 'active'").get(orgId, req.user.id) as any;
+        if (!membership) return res.status(403).json({ error: 'Not an active member of this organization' });
+      }
+      const memberKeys: Array<{ user_id: string; encrypted_key: string }> = [];
+      if (orgId && Array.isArray(b.member_keys)) {
+        for (const mk of b.member_keys.slice(0, 100)) {
+          if (!mk || typeof mk.user_id !== 'string' || mk.user_id === req.user.id) continue;
+          const active = db.prepare("SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND status = 'active'").get(orgId, mk.user_id);
+          if (!active) continue;
+          const wrapped = envelope(`v2.${String(mk.encrypted_key ?? '')}`, 'member_keys.encrypted_key', 4096).slice(3);
+          memberKeys.push({ user_id: mk.user_id, encrypted_key: wrapped });
+        }
+      }
       if (db.prepare('SELECT 1 FROM jobs WHERE id = ?').get(b.id)) return res.status(409).json({ error: 'Job already exists' });
 
       db.transaction(() => {
-        db.prepare("INSERT INTO jobs (id, title, created_by, enc, start_date, end_date, is_archived) VALUES (?, '', ?, ?, ?, ?, 0)").run(b.id, req.user.id, enc, start, end);
+        db.prepare("INSERT INTO jobs (id, title, created_by, enc, start_date, end_date, is_archived, org_id) VALUES (?, '', ?, ?, ?, ?, 0, ?)").run(b.id, req.user.id, enc, start, end, orgId);
         db.prepare('INSERT INTO job_keys (job_id, user_id, encrypted_job_key, wrapped_by) VALUES (?, ?, ?, NULL)').run(b.id, req.user.id, key);
         if (label) db.prepare('INSERT INTO job_calendar_labels (job_id, user_id, title_enc) VALUES (?, ?, ?)').run(b.id, req.user.id, label);
+        for (const mk of memberKeys) {
+          db.prepare("INSERT OR IGNORE INTO job_users (job_id, user_id, status) VALUES (?, ?, 'active')").run(b.id, mk.user_id);
+          db.prepare('INSERT OR REPLACE INTO job_keys (job_id, user_id, encrypted_job_key, wrapped_by) VALUES (?, ?, ?, ?)').run(b.id, mk.user_id, mk.encrypted_key, req.user.id);
+          db.prepare('INSERT OR IGNORE INTO job_assignments (job_id, user_id, org_id, assigned_by) VALUES (?, ?, ?, ?)').run(b.id, mk.user_id, orgId, req.user.id);
+        }
       })();
+      for (const mk of memberKeys) io.to(`user:${mk.user_id}`).emit('job_key_ready', { job_id: b.id, org_id: orgId });
       const sync = await syncJobToGoogle(req.user.id, b.id);
       res.json({ id: b.id, sync_status: sync });
     } catch (err) { badRequest(res, err); }
@@ -125,12 +146,15 @@ export function registerDataRoutes(app: Express, io: Server) {
   app.delete('/api/v2/jobs/:id', ...session, requireJobAccess, requireJobOwner, (req: any, res) => {
     const id = req.params.id;
     const receipts = (db.prepare('SELECT receipt_url FROM expenses WHERE job_id = ? AND receipt_url IS NOT NULL').all(id) as any[]).map(r => r.receipt_url);
+    const attachmentFiles = (db.prepare('SELECT file_url FROM job_attachments WHERE job_id = ?').all(id) as any[]).map(r => r.file_url);
     try {
       db.transaction(() => {
         db.prepare('DELETE FROM expenses WHERE job_id = ?').run(id);
         db.prepare('DELETE FROM invoices WHERE job_id = ?').run(id);
         db.prepare('DELETE FROM wishlist_items WHERE job_id = ?').run(id);
         db.prepare('DELETE FROM subscriptions WHERE job_id = ?').run(id);
+        db.prepare('DELETE FROM job_attachments WHERE job_id = ?').run(id);
+        db.prepare("DELETE FROM app_records WHERE scope_type = 'job' AND scope_id = ?").run(id);
         db.prepare('DELETE FROM job_users WHERE job_id = ?').run(id);
         db.prepare('DELETE FROM jobs WHERE id = ?').run(id); // job_keys, labels, invites cascade
       })();
@@ -139,6 +163,7 @@ export function registerDataRoutes(app: Express, io: Server) {
       return res.status(500).json({ error: 'Failed to delete job' });
     }
     receipts.forEach(removeReceiptFile);
+    attachmentFiles.forEach(removeReceiptFile);
     if (req.job.google_event_id) void deleteGoogleEvent(req.user.id, req.job.google_event_id);
     io.to(id).emit('job_deleted', id);
     res.json({ success: true });

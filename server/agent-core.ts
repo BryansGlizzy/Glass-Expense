@@ -37,14 +37,14 @@ export function openAgent(rec: { id: string; agent_bundle: string; agent_scope: 
 
 // ── Job blob ────────────────────────────────────────────────────────────────
 export interface JobBlob {
-  title: string; description: string | null; mode: 'expense' | 'budget'; client_name: string | null; client_address: string | null;
+  title: string; description: string | null; mode: 'expense' | 'budget'; ledger_type?: string | null; client_name: string | null; client_address: string | null;
   client_email: string | null; client_phone: string | null; job_rate: number; invoice_notes: string | null; invoice_tag: string | null; invoice_seq: number | null;
   invoice_number: string | null; google_sync_expenses: number; intake: JobIntake | null;
 }
 export interface ExpenseBlob { amount: number; description: string | null; entry_type: 'expense' | 'income'; date: string | null; tags: unknown[] }
 
 export const emptyJob = (): JobBlob => ({
-  title: '', description: null, mode: 'expense', client_name: null, client_address: null, client_email: null, client_phone: null, job_rate: 0,
+  title: '', description: null, mode: 'expense', ledger_type: null, client_name: null, client_address: null, client_email: null, client_phone: null, job_rate: 0,
   invoice_notes: null, invoice_tag: null, invoice_seq: null, invoice_number: null, google_sync_expenses: 0, intake: null,
 });
 

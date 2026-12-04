@@ -6,6 +6,8 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import InvoiceSettings from '../components/settings/InvoiceSettings';
 import AiProfilesSettings from '../components/settings/AiProfilesSettings';
+import OrganizationSettings from '../components/settings/OrganizationSettings';
+import AddonsSettings from '../components/settings/AddonsSettings';
 import { Link, useSearchParams, useLocation } from 'react-router';
 import {
   Key,
@@ -30,7 +32,8 @@ import {
   RefreshCw,
   User,
   Shield,
-  Building
+  Building,
+  Puzzle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -51,7 +54,7 @@ interface UserTag {
   created_at: string;
 }
 
-export type SettingsTab = 'account' | 'invoice' | 'tags' | 'ai' | 'reports' | 'integrations' | 'api';
+export type SettingsTab = 'account' | 'organization' | 'addons' | 'invoice' | 'tags' | 'ai' | 'reports' | 'integrations' | 'api';
 
 interface TabDefinition {
   id: SettingsTab;
@@ -68,6 +71,20 @@ const TABS: TabDefinition[] = [
     shortLabel: 'Account',
     icon: User,
     description: 'Profile details, security credentials, and E2EE vault'
+  },
+  {
+    id: 'organization',
+    label: 'Organization & Team',
+    shortLabel: 'Team',
+    icon: Building,
+    description: 'Account mode, organization team members, and per-ledger job assignment'
+  },
+  {
+    id: 'addons',
+    label: 'Apps & Addons',
+    shortLabel: 'Addons',
+    icon: Puzzle,
+    description: 'Manage installed GlassExpense addons and install GitHub releases'
   },
   {
     id: 'invoice',
@@ -621,7 +638,7 @@ export default function Settings() {
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -630,41 +647,50 @@ export default function Settings() {
         </div>
       </div>
 
-      {/* Modern Glassmorphic Tab Navigation Bar */}
-      <div className="bg-[#1c172d]/70 border border-white/5 p-1.5 rounded-2xl backdrop-blur-md overflow-x-auto no-scrollbar shadow-inner">
-        <div className="flex items-center gap-1.5 min-w-max">
-          {TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => handleTabClick(tab.id)}
-                className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
-                  isActive
-                    ? 'bg-[#7c3bed] text-white shadow-lg shadow-[#7c3bed]/30 border border-purple-400/30 font-semibold'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
-                }`}
-              >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-gray-400'}`} />
-                <span>{tab.label}</span>
-                {tab.id === 'tags' && tags.length > 0 && (
-                  <span className={`text-[11px] px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/20 text-white' : 'bg-white/10 text-gray-300'}`}>
-                    {tags.length}
-                  </span>
-                )}
-                {tab.id === 'api' && keys.length > 0 && (
-                  <span className={`text-[11px] px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/20 text-white' : 'bg-white/10 text-gray-300'}`}>
-                    {keys.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {/* Responsive Split Layout: Left Sidebar on Desktop, Horizontal Pill Bar on Mobile */}
+      <div className="flex flex-col lg:flex-row lg:items-start gap-6">
+        <aside className="lg:w-64 shrink-0 lg:sticky lg:top-24">
+          <nav
+            aria-label="Settings sections"
+            className="bg-[#1c172d]/70 border border-white/5 p-1.5 lg:p-2 rounded-2xl backdrop-blur-md overflow-x-auto lg:overflow-visible no-scrollbar shadow-inner"
+          >
+            <div className="flex lg:flex-col items-center lg:items-stretch gap-1.5 lg:gap-1 min-w-max lg:min-w-0">
+              {TABS.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => handleTabClick(tab.id)}
+                    className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer whitespace-nowrap lg:w-full text-left ${
+                      isActive
+                        ? 'bg-[#7c3bed] text-white shadow-lg shadow-[#7c3bed]/30 border border-purple-400/30 font-semibold'
+                        : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-gray-400'}`} />
+                      <span className="truncate">{tab.label}</span>
+                    </span>
+                    {tab.id === 'tags' && tags.length > 0 && (
+                      <span className={`text-[11px] px-1.5 py-0.5 rounded-full shrink-0 ${isActive ? 'bg-white/20 text-white' : 'bg-white/10 text-gray-300'}`}>
+                        {tags.length}
+                      </span>
+                    )}
+                    {tab.id === 'api' && keys.length > 0 && (
+                      <span className={`text-[11px] px-1.5 py-0.5 rounded-full shrink-0 ${isActive ? 'bg-white/20 text-white' : 'bg-white/10 text-gray-300'}`}>
+                        {keys.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        </aside>
 
-      {/* Tab Content Display */}
+        {/* Right Content Pane */}
+        <div className="flex-1 min-w-0">
       <AnimatePresence mode="wait">
         <motion.div
           key={activeTab}
@@ -674,6 +700,16 @@ export default function Settings() {
           transition={{ duration: 0.15 }}
           className="space-y-6"
         >
+          {/* TAB: ORGANIZATION & TEAM */}
+          {activeTab === 'organization' && (
+            <OrganizationSettings />
+          )}
+
+          {/* TAB: APPS & ADDONS */}
+          {activeTab === 'addons' && (
+            <AddonsSettings />
+          )}
+
           {/* TAB 1: USER ACCOUNT SETTINGS (DEFAULT) */}
           {activeTab === 'account' && (
             <div className="space-y-6">
@@ -1587,6 +1623,8 @@ export default function Settings() {
           )}
         </motion.div>
       </AnimatePresence>
+        </div>
+      </div>
     </div>
   );
 }

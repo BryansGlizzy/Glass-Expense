@@ -114,3 +114,15 @@ Accounts created before end-to-end encryption are upgraded automatically the nex
 ## Security
 
 Report vulnerabilities privately to the maintainer. The threat model and known limits are in [docs/DOCUMENTATION.md §5.4](docs/DOCUMENTATION.md#54-threat-model-and-known-limits).
+
+---
+
+## Organizations, Modes & Modular Addons
+
+- **Personal / Share vs. Organization Mode:** New accounts can choose Personal/Share or Organization mode on first setup (switchable anytime in **Settings → Organization & Team**).
+- **Jobs vs. Expenses:** Consistent two-way **Jobs** (`mode: 'budget'`) vs. spending-only **Expenses** (`mode: 'expense'`) with optional Expense Categories (`General`, `Vehicle`, `Overhead`, `Subscriptions`).
+- **E2EE Organization & Technician Sharing:** Invite technicians once (`oi_...` single-use tokens + ECDH security-code verification), auto-adopt new Jobs or assign Jobs & individual Expense ledgers with strict per-ledger access control.
+- **Modular Addon Platform (Odoo-style Standalone PWAs):** Mount vertical apps inside GlassExpense at `/apps/<id>` (each with its own standalone Web App Manifest, encrypted `job_attachments`, generic E2EE `app_records`, Job Detail panels, and Tax Center providers).
+  - Local dev loading: `GE_LOCAL_ADDONS=/path/to/addon`
+  - Prebuilt GitHub Release install: **Settings → Apps & Addons** or `npm run addon:install -- <https-tarball-url> [sha256]`
+  - Full developer guide & example addon: [docs/ADDON_DEVELOPMENT.md](docs/ADDON_DEVELOPMENT.md) and [docs/examples/hello-addon/](docs/examples/hello-addon/).

@@ -20,6 +20,7 @@ import ApiDocs from './pages/ApiDocs';
 import Legal from './pages/Legal';
 import TaxCenter from './pages/TaxCenter';
 import Invoices from './pages/Invoices';
+import AddonAppShell from './pages/AddonAppShell';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const { user, loading, isVaultLocked } = useAuth();
@@ -95,6 +96,9 @@ export default function App() {
           <Route path="/reset-password" element={<GuestRoute><ResetPassword /></GuestRoute>} />
           <Route path="/legal" element={<Legal />} />
           
+          {/* Standalone Addon PWA Routes (Odoo-style apps inside GE) */}
+          <Route path="/apps/:addonId/*" element={<ProtectedRoute><AddonAppShell /></ProtectedRoute>} />
+
           {/* Protected App Routes */}
           <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
             <Route path="/dashboard" element={<Dashboard />} />
