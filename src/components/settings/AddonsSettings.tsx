@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router';
-import { Puzzle, ExternalLink, Download, Trash2, Power, RefreshCw } from 'lucide-react';
+import { Puzzle, ExternalLink, Download, Trash2, Power, RefreshCw, ArrowUpCircle } from 'lucide-react';
 import {
   fetchAddonList, toggleAddonEnabled, installAddonArchive, uninstallAddon,
+  checkAddonUpdates, updateAddonFromRelease,
 } from '../../addons/registry';
-import type { AddonSummary } from '../../addons/types';
+import type { AddonSummary, AddonUpdateStatus } from '../../addons/types';
 
 export default function AddonsSettings() {
   const [addons, setAddons] = useState<AddonSummary[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [updatesById, setUpdatesById] = useState<Record<string, AddonUpdateStatus>>({});
   const [archiveUrl, setArchiveUrl] = useState('');
   const [archiveSha, setArchiveSha] = useState('');
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -62,6 +65,53 @@ export default function AddonsSettings() {
     }
   };
 
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates || busy) return;
+    setCheckingUpdates(true);
+    setMessage(null);
+    try {
+      const updates = await checkAddonUpdates();
+      const map: Record<string, AddonUpdateStatus> = {};
+      for (const u of updates) map[u.id] = u;
+      setUpdatesById(map);
+      const available = updates.filter(u => u.hasUpdate);
+      if (available.length > 0) {
+        setMessage({
+          type: 'ok',
+          text: `${available.length} addon update${available.length === 1 ? '' : 's'} available.`,
+        });
+      } else {
+        setMessage({ type: 'ok', text: 'All tracked addons are up to date.' });
+      }
+    } catch (e: any) {
+      setMessage({ type: 'err', text: e?.message || 'Failed to check for updates' });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleUpdateAddon = async (addon: AddonSummary) => {
+    if (busy || updatingId) return;
+    setUpdatingId(addon.id);
+    setBusy(true);
+    setMessage(null);
+    try {
+      const updated = await updateAddonFromRelease(addon.id);
+      await load();
+      setUpdatesById(prev => {
+        const next = { ...prev };
+        delete next[addon.id];
+        return next;
+      });
+      setMessage({ type: 'ok', text: `Updated "${updated.name}" to v${updated.version}!` });
+    } catch (e: any) {
+      setMessage({ type: 'err', text: e?.message || `Failed to update ${addon.name}` });
+    } finally {
+      setUpdatingId(null);
+      setBusy(false);
+    }
+  };
+
   const handleUninstall = async (addon: AddonSummary) => {
     if (busy || !confirm(`Uninstall runtime addon "${addon.name}"? Your encrypted data in GlassExpense will not be deleted.`)) return;
     setBusy(true);
@@ -101,14 +151,28 @@ export default function AddonsSettings() {
               Modular apps mounted inside GlassExpense. Each enabled app can also be installed to your phone home screen as its own standalone PWA.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300"
-            title="Refresh addons"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canManage && addons.length > 0 && (
+              <button
+                type="button"
+                disabled={checkingUpdates || busy}
+                onClick={() => void handleCheckUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-gray-200 disabled:opacity-50"
+                title="Check GitHub Releases for newer versions"
+              >
+                <ArrowUpCircle className={`w-4 h-4 text-[#7c3bed] ${checkingUpdates ? 'animate-pulse' : ''}`} />
+                <span>{checkingUpdates ? 'Checking…' : 'Check Updates'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300"
+              title="Refresh addons"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         {loading ? (
@@ -122,7 +186,9 @@ export default function AddonsSettings() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {addons.map(addon => (
+            {addons.map(addon => {
+              const upd = updatesById[addon.id];
+              return (
               <div key={addon.id} className="p-5 rounded-2xl bg-black/25 border border-white/10 flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -135,9 +201,47 @@ export default function AddonsSettings() {
                       {addon.enabled ? 'Enabled' : 'Disabled'}
                     </span>
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    v{addon.version} · {addon.source} · <code>{addon.routePrefix}</code>
+                  <div className="text-xs text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <span>v{addon.version}</span>
+                    <span>·</span>
+                    <span>{addon.source}</span>
+                    <span>·</span>
+                    <code>{addon.routePrefix}</code>
+                    {addon.repository && (
+                      <>
+                        <span>·</span>
+                        <span className="text-gray-400">{addon.repository}</span>
+                      </>
+                    )}
                   </div>
+                  {upd?.hasUpdate && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300">
+                      <span>New release available: <strong>v{upd.latestVersion}</strong></span>
+                      {upd.canAutoUpdate ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateAddon(addon)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold disabled:opacity-50"
+                        >
+                          <ArrowUpCircle className="w-3.5 h-3.5" />
+                          <span>{updatingId === addon.id ? 'Updating…' : 'Update'}</span>
+                        </button>
+                      ) : upd.releaseUrl ? (
+                        <a
+                          href={upd.releaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline font-medium hover:text-emerald-200"
+                        >
+                          View Release
+                        </a>
+                      ) : null}
+                    </div>
+                  )}
+                  {upd?.error && (
+                    <div className="mt-2 text-[11px] text-amber-300/90">{upd.error}</div>
+                  )}
                   {addon.description && (
                     <p className="text-xs text-gray-400 mt-2 leading-relaxed">{addon.description}</p>
                   )}
@@ -182,7 +286,8 @@ export default function AddonsSettings() {
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -192,17 +297,17 @@ export default function AddonsSettings() {
         <form onSubmit={handleInstall} className="bg-[#1c172d]/60 border border-white/5 rounded-3xl p-6 sm:p-8 backdrop-blur-md space-y-4">
           <div className="flex items-center gap-2 text-white font-semibold">
             <Download className="w-4 h-4 text-[#7c3bed]" />
-            <span>Install Prebuilt Addon (GitHub Release .tar.gz)</span>
+            <span>Install Prebuilt Addon (GitHub Repo or Release .tar.gz)</span>
           </div>
           <p className="text-xs text-gray-400">
-            Paste the HTTPS URL of a prebuilt addon <code>.tar.gz</code> release archive. GlassExpense verifies the manifest and mounts it at runtime without rebuilding.
+            Paste a GitHub repo (<code>owner/repo</code> or repo URL) to install its latest release automatically, or paste a direct <code>.tar.gz</code> release archive URL. GlassExpense verifies SHA-256 checksums when available and mounts it at runtime without rebuilding.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
-              type="url"
+              type="text"
               value={archiveUrl}
               onChange={(e) => setArchiveUrl(e.target.value)}
-              placeholder="https://github.com/BryansGlizzy/GE-Automotive/releases/download/v0.1.0/ge-automotive-v0.1.0.tar.gz"
+              placeholder="BryansGlizzy/GE-Automotive or https://github.com/.../releases/download/.../addon.tar.gz"
               className="sm:col-span-2 bg-black/25 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-[#7c3bed]/50"
             />
             <input

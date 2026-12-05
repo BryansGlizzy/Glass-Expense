@@ -27,6 +27,7 @@ my-addon/
   "name": "GE Automotive",
   "shortName": "GE Auto",
   "version": "1.0.0",
+  "repository": "owner/my-addon",
   "description": "Mobile technician PWA for VIN/plate OCR, job photos, mileage, and fleet tracking.",
   "routePrefix": "/apps/automotive",
   "pwa": {
@@ -146,13 +147,14 @@ Restart GlassExpense (`npm run dev` or `npm start`) — it automatically discove
    tar -czf my-addon-v1.0.0.tar.gz ge-addon.json dist/ assets/
    shasum -a 256 my-addon-v1.0.0.tar.gz
    ```
-3. Upload `my-addon-v1.0.0.tar.gz` to a **GitHub Release**.
+3. Upload `my-addon-v1.0.0.tar.gz` (and optional `my-addon-v1.0.0.tar.gz.sha256`) to a **GitHub Release**.
 4. Install into any running GlassExpense instance either:
-   - **In the UI:** `Settings → Apps & Addons → Install Prebuilt Addon` (paste the GitHub Release `.tar.gz` HTTPS URL + optional SHA-256), OR
+   - **In the UI:** `Settings → Apps & Addons → Install Prebuilt Addon` — paste either `owner/repo` (resolves the latest GitHub Release & `.sha256` automatically) or a direct `.tar.gz` HTTPS URL, OR
    - **Via CLI:**
      ```bash
      npm run addon:install -- https://github.com/user/my-addon/releases/download/v1.0.0/my-addon-v1.0.0.tar.gz <optional-sha256>
      ```
+5. **1-Click In-App Updates:** When `repository` (`"owner/repo"`) is set in `ge-addon.json` — or inferred automatically from a GitHub Release install URL — admins can click **Check Updates** in `Settings → Apps & Addons` to query GitHub Releases (`GET /api/v2/addons/updates`) and apply newer releases in one click (`POST /api/v2/addons/:id/update`) with automatic `.sha256` verification and hot reload. (Set `GITHUB_TOKEN` in `.env` if updating from private repos.)
 
 ---
 

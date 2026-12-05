@@ -862,6 +862,7 @@ db.exec(`
     name TEXT NOT NULL,
     version TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'local',
+    source_repo TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
     manifest_json TEXT NOT NULL,
     installed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -871,6 +872,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments (job_id);
   CREATE INDEX IF NOT EXISTS idx_app_records_lookup ON app_records (app_id, scope_type, scope_id, record_type);
 `);
+
+try { db.exec('ALTER TABLE installed_addons ADD COLUMN source_repo TEXT'); } catch { /* already exists */ }
 
 // Accounts registered before this release are on kdf_version 1; everything created from now on is v2.
 db.exec("UPDATE users SET kdf_version = 1 WHERE kdf_version IS NULL");

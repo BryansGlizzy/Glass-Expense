@@ -12,6 +12,7 @@ import {
 import {
   discoverAddons, getLoadedAddons, getLoadedAddon, setAddonEnabled,
   mountAddonServerDispatcher, installAddonFromArchive, uninstallRuntimeAddon,
+  checkAddonUpdates, updateRuntimeAddonFromRelease,
 } from '../addons/loader.js';
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -65,6 +66,7 @@ export async function registerAddonRoutes(app: Express, io: Server) {
       pwa: a.manifest.pwa ?? null,
       permissions: a.manifest.permissions,
       source: a.source,
+      repository: a.sourceRepo ?? a.manifest.repository ?? null,
       enabled: a.enabled,
       clientEntryUrl: `/addons/${a.id}/${a.manifest.entry.client}`,
       manifestUrl: `/apps/${a.id}/manifest.webmanifest`,
@@ -79,6 +81,34 @@ export async function registerAddonRoutes(app: Express, io: Server) {
     if (!setAddonEnabled(req.params.id, enabled)) return res.status(404).json({ error: 'Addon not found' });
     await discoverAddons();
     res.json({ success: true, id: req.params.id, enabled });
+  });
+
+  app.get('/api/v2/addons/updates', ...session, async (req: any, res) => {
+    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can check addon updates' });
+    try {
+      const updates = await checkAddonUpdates();
+      res.json({ updates });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to check addon updates' });
+    }
+  });
+
+  app.post('/api/v2/addons/:id/update', ...session, async (req: any, res) => {
+    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can update addons' });
+    try {
+      const updated = await updateRuntimeAddonFromRelease(req.params.id);
+      res.json({
+        success: true,
+        addon: {
+          id: updated.id,
+          name: updated.manifest.name,
+          version: updated.manifest.version,
+          repository: updated.sourceRepo ?? updated.manifest.repository ?? null,
+        },
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update addon' });
+    }
   });
 
   app.post('/api/v2/addons/install', ...session, async (req: any, res) => {

@@ -24,6 +24,7 @@ export interface AddonManifest {
   shortName: string;
   version: string;
   description?: string;
+  repository?: string;
   minGeVersion?: string;
   routePrefix: string;
   pwa?: AddonPwaConfig;
@@ -38,13 +39,53 @@ export interface LoadedAddon {
   id: string;
   dir: string;
   source: 'runtime' | 'repo' | 'local';
+  sourceRepo: string | null;
   enabled: boolean;
   manifest: AddonManifest;
   serverRouter?: Router;
 }
 
+export interface AddonUpdateStatus {
+  id: string;
+  repository: string | null;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  canAutoUpdate: boolean;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  sha256: string | null;
+  publishedAt: string | null;
+  error?: string;
+}
+
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const REPO_RE = /^([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)$/;
 const loadedAddons = new Map<string, LoadedAddon>();
+
+/** Normalizes `owner/repo`, `github:owner/repo`, or any `https://github.com/owner/repo/...` URL to `owner/repo`. */
+export function parseGitHubRepo(input?: string | null): string | null {
+  if (!input || typeof input !== 'string') return null;
+  const s = input.trim().replace(/^github:/i, '').replace(/\.git$/i, '');
+  const ghUrl = /^https?:\/\/github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)(?:\/.*)?$/i.exec(s);
+  if (ghUrl) return `${ghUrl[1]}/${ghUrl[2].replace(/\.git$/i, '')}`;
+  const direct = REPO_RE.exec(s);
+  if (direct) return `${direct[1]}/${direct[2]}`;
+  return null;
+}
+
+/** Compares two semver strings (e.g. `v0.1.2` vs `0.1.1`). Returns >0 if `a > b`, <0 if `a < b`, 0 if equal. */
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v.trim().replace(/^v/i, '').split('-')[0].split('.').map(n => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
 
 export function validateManifest(raw: any): AddonManifest {
   if (!raw || typeof raw !== 'object') throw new Error('ge-addon.json must be a JSON object');
@@ -69,12 +110,15 @@ export function validateManifest(raw: any): AddonManifest {
     ? raw.permissions.filter((p: any) => typeof p === 'string').slice(0, 50)
     : [];
 
+  const repository = parseGitHubRepo(typeof raw.repository === 'string' ? raw.repository : raw.repository?.url) ?? undefined;
+
   return {
     id,
     name,
     shortName,
     version,
     description: typeof raw.description === 'string' ? raw.description.slice(0, 300) : undefined,
+    ...(repository ? { repository } : {}),
     minGeVersion: typeof raw.minGeVersion === 'string' ? raw.minGeVersion.slice(0, 32) : undefined,
     routePrefix,
     pwa: raw.pwa && typeof raw.pwa === 'object' ? raw.pwa : undefined,
@@ -105,10 +149,10 @@ export async function discoverAddons(): Promise<LoadedAddon[]> {
       .map(dir => ({ dir, source: 'local' as const })),
   ];
 
-  const existingStates = new Map<string, number>();
+  const existingRows = new Map<string, { enabled: number; sourceRepo: string | null }>();
   try {
-    for (const row of db.prepare('SELECT id, enabled FROM installed_addons').all() as any[]) {
-      existingStates.set(row.id, row.enabled);
+    for (const row of db.prepare('SELECT id, enabled, source_repo FROM installed_addons').all() as any[]) {
+      existingRows.set(row.id, { enabled: row.enabled, sourceRepo: row.source_repo ?? null });
     }
   } catch { /* table not ready */ }
 
@@ -118,18 +162,21 @@ export async function discoverAddons(): Promise<LoadedAddon[]> {
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(c.dir, 'ge-addon.json'), 'utf8'));
       const manifest = validateManifest(raw);
-      const enabled = existingStates.has(manifest.id) ? Boolean(existingStates.get(manifest.id)) : true;
+      const prev = existingRows.get(manifest.id);
+      const enabled = prev ? Boolean(prev.enabled) : true;
+      const sourceRepo = manifest.repository ?? prev?.sourceRepo ?? null;
 
       db.prepare(`
-        INSERT INTO installed_addons (id, name, version, source, enabled, manifest_json, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO installed_addons (id, name, version, source, source_repo, enabled, manifest_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           version = excluded.version,
           source = excluded.source,
+          source_repo = COALESCE(excluded.source_repo, installed_addons.source_repo),
           manifest_json = excluded.manifest_json,
           updated_at = CURRENT_TIMESTAMP
-      `).run(manifest.id, manifest.name, manifest.version, c.source, enabled ? 1 : 0, JSON.stringify(manifest));
+      `).run(manifest.id, manifest.name, manifest.version, c.source, sourceRepo, enabled ? 1 : 0, JSON.stringify(manifest));
 
       let serverRouter: Router | undefined;
       if (enabled && manifest.entry.server) {
@@ -153,6 +200,7 @@ export async function discoverAddons(): Promise<LoadedAddon[]> {
         id: manifest.id,
         dir: c.dir,
         source: c.source,
+        sourceRepo,
         enabled,
         manifest,
         serverRouter,
@@ -191,17 +239,82 @@ export function mountAddonServerDispatcher(app: Express) {
   });
 }
 
+async function fetchLatestGitHubRelease(repo: string): Promise<{
+  latestVersion: string;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  sha256: string | null;
+  publishedAt: string | null;
+}> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'GlassExpense-AddonUpdater',
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!resp.ok) {
+    throw new Error(`GitHub Releases check failed for ${repo} (HTTP ${resp.status})`);
+  }
+  const rel = await resp.json() as any;
+  const tag = String(rel.tag_name || '').trim();
+  const latestVersion = tag.replace(/^v/i, '');
+  const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+  const tarAsset = assets.find(a => typeof a?.name === 'string' && /\.tar\.gz$/i.test(a.name));
+  const shaAsset = tarAsset
+    ? assets.find(a => a?.name === `${tarAsset.name}.sha256`) ?? assets.find(a => typeof a?.name === 'string' && /\.sha256$/i.test(a.name))
+    : null;
+
+  let sha256: string | null = null;
+  if (shaAsset?.browser_download_url) {
+    try {
+      const shaResp = await fetch(shaAsset.browser_download_url, { headers, redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+      if (shaResp.ok) {
+        const text = (await shaResp.text()).trim();
+        const hex = /\b([0-9a-f]{64})\b/i.exec(text);
+        if (hex) sha256 = hex[1].toLowerCase();
+      }
+    } catch { /* optional checksum asset */ }
+  }
+
+  return {
+    latestVersion,
+    releaseUrl: typeof rel.html_url === 'string' ? rel.html_url : null,
+    downloadUrl: typeof tarAsset?.browser_download_url === 'string' ? tarAsset.browser_download_url : null,
+    sha256,
+    publishedAt: typeof rel.published_at === 'string' ? rel.published_at : null,
+  };
+}
+
 /**
- * Resolves a shorthand `github:owner/repo@tag` or direct HTTPS `.tar.gz` URL and installs
- * the prebuilt addon archive into `DATA_DIR/addons/<id>/`.
+ * Resolves a direct HTTPS `.tar.gz` URL OR a GitHub repo (`owner/repo` / `https://github.com/owner/repo`)
+ * and installs the prebuilt addon archive into `DATA_DIR/addons/<id>/`.
  */
 export async function installAddonFromArchive(
   sourceUrl: string,
   expectedSha256?: string,
 ): Promise<LoadedAddon> {
-  const trimmed = sourceUrl.trim();
+  let trimmed = sourceUrl.trim();
+  let shaToVerify = expectedSha256?.trim() || undefined;
+  let inferredRepo = parseGitHubRepo(trimmed);
+
+  // If the user passed a GitHub repo shorthand or repo URL (not a direct .tar.gz download), resolve its latest release.
+  const isDirectArchive = /^https:\/\/.+\.(tar\.gz|tgz)(\?.*)?$/i.test(trimmed) || trimmed.includes('/releases/download/');
+  if (!isDirectArchive && inferredRepo) {
+    const latest = await fetchLatestGitHubRelease(inferredRepo);
+    if (!latest.downloadUrl) {
+      throw new Error(`Latest release v${latest.latestVersion} of ${inferredRepo} has no .tar.gz asset`);
+    }
+    trimmed = latest.downloadUrl;
+    if (!shaToVerify && latest.sha256) shaToVerify = latest.sha256;
+  }
+
   if (!/^https:\/\/[a-zA-Z0-9._-]+(\/.*)?$/.test(trimmed)) {
-    throw new Error('Addon install URL must be an HTTPS URL to a .tar.gz release archive');
+    throw new Error('Addon install URL must be an HTTPS .tar.gz release URL or a GitHub repo (owner/repo)');
   }
 
   const tmpDir = fs.mkdtempSync(path.join(ADDONS_DIR, '.tmp-install-'));
@@ -216,10 +329,10 @@ export async function installAddonFromArchive(
     if (buf.length === 0 || buf.length > 50 * 1024 * 1024) {
       throw new Error('Addon archive is empty or exceeds 50 MB limit');
     }
-    if (expectedSha256) {
+    if (shaToVerify) {
       const actual = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
-      if (actual !== expectedSha256.trim().toLowerCase()) {
-        throw new Error(`SHA-256 mismatch (expected ${expectedSha256}, got ${actual})`);
+      if (actual !== shaToVerify.toLowerCase()) {
+        throw new Error(`SHA-256 mismatch (expected ${shaToVerify}, got ${actual})`);
       }
     }
     fs.writeFileSync(archivePath, buf);
@@ -252,6 +365,15 @@ export async function installAddonFromArchive(
     fs.rmSync(destDir, { recursive: true, force: true });
     fs.cpSync(addonRoot, destDir, { recursive: true });
 
+    const repoToSave = manifest.repository ?? inferredRepo ?? null;
+    if (repoToSave) {
+      db.prepare(`
+        INSERT INTO installed_addons (id, name, version, source, source_repo, enabled, manifest_json, updated_at)
+        VALUES (?, ?, ?, 'runtime', ?, 1, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET source_repo = excluded.source_repo, updated_at = CURRENT_TIMESTAMP
+      `).run(manifest.id, manifest.name, manifest.version, repoToSave, JSON.stringify(manifest));
+    }
+
     await discoverAddons();
     const installed = loadedAddons.get(manifest.id);
     if (!installed) throw new Error('Addon installed but failed to load');
@@ -259,6 +381,76 @@ export async function installAddonFromArchive(
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
+  const results: AddonUpdateStatus[] = [];
+  for (const addon of loadedAddons.values()) {
+    const repo = addon.sourceRepo ?? addon.manifest.repository ?? null;
+    if (!repo) {
+      results.push({
+        id: addon.id,
+        repository: null,
+        currentVersion: addon.manifest.version,
+        latestVersion: null,
+        hasUpdate: false,
+        canAutoUpdate: false,
+        releaseUrl: null,
+        downloadUrl: null,
+        sha256: null,
+        publishedAt: null,
+      });
+      continue;
+    }
+    try {
+      const latest = await fetchLatestGitHubRelease(repo);
+      const hasUpdate = Boolean(latest.latestVersion) && compareSemver(latest.latestVersion, addon.manifest.version) > 0;
+      results.push({
+        id: addon.id,
+        repository: repo,
+        currentVersion: addon.manifest.version,
+        latestVersion: latest.latestVersion,
+        hasUpdate,
+        canAutoUpdate: addon.source === 'runtime' && Boolean(latest.downloadUrl),
+        releaseUrl: latest.releaseUrl,
+        downloadUrl: latest.downloadUrl,
+        sha256: latest.sha256,
+        publishedAt: latest.publishedAt,
+      });
+    } catch (err: any) {
+      results.push({
+        id: addon.id,
+        repository: repo,
+        currentVersion: addon.manifest.version,
+        latestVersion: null,
+        hasUpdate: false,
+        canAutoUpdate: false,
+        releaseUrl: null,
+        downloadUrl: null,
+        sha256: null,
+        publishedAt: null,
+        error: err?.message || 'Update check failed',
+      });
+    }
+  }
+  return results;
+}
+
+export async function updateRuntimeAddonFromRelease(id: string): Promise<LoadedAddon> {
+  const addon = loadedAddons.get(id);
+  if (!addon) throw new Error('Addon not found');
+  if (addon.source !== 'runtime') {
+    throw new Error(`"${addon.manifest.name}" is mounted from ${addon.source} disk; update it with git pull && npm run build instead.`);
+  }
+  const repo = addon.sourceRepo ?? addon.manifest.repository;
+  if (!repo) {
+    throw new Error(`"${addon.manifest.name}" has no GitHub repository recorded. Reinstall once from its GitHub release URL or add "repository" to ge-addon.json.`);
+  }
+  const latest = await fetchLatestGitHubRelease(repo);
+  if (!latest.downloadUrl) {
+    throw new Error(`Latest release v${latest.latestVersion} of ${repo} does not include a .tar.gz asset.`);
+  }
+  return installAddonFromArchive(latest.downloadUrl, latest.sha256 ?? undefined);
 }
 
 export async function uninstallRuntimeAddon(id: string): Promise<boolean> {

@@ -1,7 +1,7 @@
 import { api, hasSession } from '../e2ee/session';
 import { createAddonSdk } from './sdk';
 import type {
-  AddonSummary, GeAddonModule, JobTabRegistration, TaxContribution, TaxDataProvider,
+  AddonSummary, AddonUpdateStatus, GeAddonModule, JobTabRegistration, TaxContribution, TaxDataProvider,
 } from './types';
 import type { JobView } from '../e2ee/store';
 
@@ -119,4 +119,18 @@ export async function installAddonArchive(url: string, sha256?: string): Promise
 export async function uninstallAddon(id: string): Promise<void> {
   await api('DELETE', `/api/v2/addons/${id}`);
   await loadEnabledAddons(true);
+}
+
+export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
+  const res = await api<{ updates: AddonUpdateStatus[] }>('GET', '/api/v2/addons/updates');
+  return res.updates || [];
+}
+
+export async function updateAddonFromRelease(id: string): Promise<{ id: string; name: string; version: string; repository: string | null }> {
+  const res = await api<{ success: boolean; addon: { id: string; name: string; version: string; repository: string | null } }>(
+    'POST',
+    `/api/v2/addons/${id}/update`,
+  );
+  await loadEnabledAddons(true);
+  return res.addon;
 }

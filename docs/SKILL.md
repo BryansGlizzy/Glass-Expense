@@ -55,6 +55,7 @@ my-addon/
   "name": "GE Automotive",
   "shortName": "GE Auto",
   "version": "1.0.0",
+  "repository": "owner/my-addon",
   "description": "Mobile technician PWA.",
   "minGeVersion": "2.1.0",
   "routePrefix": "/apps/automotive",

@@ -18,10 +18,25 @@ export interface AddonSummary {
   } | null;
   permissions: string[];
   source: 'runtime' | 'repo' | 'local';
+  repository?: string | null;
   enabled: boolean;
   clientEntryUrl: string;
   manifestUrl: string;
   hasServerApi: boolean;
+}
+
+export interface AddonUpdateStatus {
+  id: string;
+  repository: string | null;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  canAutoUpdate: boolean;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  sha256: string | null;
+  publishedAt: string | null;
+  error?: string;
 }
 
 export interface JobAttachmentMeta {
