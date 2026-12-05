@@ -61,9 +61,9 @@ export const OTAUpdateManager: React.FC = () => {
         setProgress(5);
 
         // 4. Attach download progress listener
-        downloadListener = await CapacitorUpdater.addListener('download', (event) => {
+        downloadListener = await (CapacitorUpdater as any).addListener('download', (event: any) => {
           if (!isMounted) return;
-          if (typeof event.percent === 'number') {
+          if (typeof event?.percent === 'number') {
             setProgress(Math.max(5, Math.min(95, Math.round(event.percent))));
           }
         });

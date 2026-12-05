@@ -21,6 +21,7 @@ import * as bip39 from 'bip39';
 const subtle = (): SubtleCrypto => globalThis.crypto.subtle;
 const te = new TextEncoder();
 const td = new TextDecoder();
+const bs = (b: Uint8Array): BufferSource => b as BufferSource;
 
 export const KDF_VERSION = 2;
 export const KDF_ITERATIONS = 600_000;
@@ -33,7 +34,7 @@ export const toB64 = (bytes: Uint8Array): string => {
   for (let i = 0; i < bytes.length; i += CHUNK) binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   return btoa(binary);
 };
-export const fromB64 = (b64: string): Uint8Array => {
+export const fromB64 = (b64: string): Uint8Array<ArrayBuffer> => {
   const normalised = b64.replace(/-/g, '+').replace(/_/g, '/');
   const binary = atob(normalised);
   const out = new Uint8Array(binary.length);
@@ -42,41 +43,41 @@ export const fromB64 = (b64: string): Uint8Array => {
 };
 export const toB64Url = (bytes: Uint8Array): string => toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 export const toHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-export const randomBytes = (n: number): Uint8Array => globalThis.crypto.getRandomValues(new Uint8Array(n));
-export const utf8 = (s: string): Uint8Array => te.encode(s);
+export const randomBytes = (n: number): Uint8Array<ArrayBuffer> => globalThis.crypto.getRandomValues(new Uint8Array(n));
+export const utf8 = (s: string): Uint8Array<ArrayBuffer> => te.encode(s) as Uint8Array<ArrayBuffer>;
 
 // ── Primitives ───────────────────────────────────────────────────────────────
-export const sha256 = async (data: Uint8Array | string): Promise<Uint8Array> =>
-  new Uint8Array(await subtle().digest('SHA-256', typeof data === 'string' ? te.encode(data) : data));
+export const sha256 = async (data: Uint8Array | string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(await subtle().digest('SHA-256', bs(typeof data === 'string' ? te.encode(data) : data)));
 
-export async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
-  const material = await subtle().importKey('raw', te.encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
-  return new Uint8Array(await subtle().deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, material, 256));
+export async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array<ArrayBuffer>> {
+  const material = await subtle().importKey('raw', bs(te.encode(password.normalize('NFKC'))), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await subtle().deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bs(salt), iterations }, material, 256));
 }
 
-export async function hkdf(ikm: Uint8Array, info: string, length = 32): Promise<Uint8Array> {
-  const material = await subtle().importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
-  return new Uint8Array(await subtle().deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: te.encode(info) }, material, length * 8));
+export async function hkdf(ikm: Uint8Array, info: string, length = 32): Promise<Uint8Array<ArrayBuffer>> {
+  const material = await subtle().importKey('raw', bs(ikm), 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await subtle().deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: bs(te.encode(info)) }, material, length * 8));
 }
 
 export const aesKey = (raw: Uint8Array): Promise<CryptoKey> =>
-  subtle().importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  subtle().importKey('raw', bs(raw), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 
 /** AES-256-GCM. Output layout: 12-byte random IV || ciphertext+tag. */
-export async function seal(key: CryptoKey, plaintext: Uint8Array, aad?: string): Promise<Uint8Array> {
+export async function seal(key: CryptoKey, plaintext: Uint8Array, aad?: string): Promise<Uint8Array<ArrayBuffer>> {
   const iv = randomBytes(12);
-  const params: AesGcmParams = { name: 'AES-GCM', iv, ...(aad ? { additionalData: te.encode(aad) } : {}) };
-  const ct = new Uint8Array(await subtle().encrypt(params, key, plaintext));
+  const params: AesGcmParams = { name: 'AES-GCM', iv, ...(aad ? { additionalData: bs(te.encode(aad)) } : {}) };
+  const ct = new Uint8Array(await subtle().encrypt(params, key, bs(plaintext)));
   const out = new Uint8Array(12 + ct.length);
   out.set(iv, 0);
   out.set(ct, 12);
   return out;
 }
 
-export async function open(key: CryptoKey, data: Uint8Array, aad?: string): Promise<Uint8Array> {
+export async function open(key: CryptoKey, data: Uint8Array, aad?: string): Promise<Uint8Array<ArrayBuffer>> {
   if (data.length < 28) throw new Error('Ciphertext too short');
-  const params: AesGcmParams = { name: 'AES-GCM', iv: data.subarray(0, 12), ...(aad ? { additionalData: te.encode(aad) } : {}) };
-  return new Uint8Array(await subtle().decrypt(params, key, data.subarray(12)));
+  const params: AesGcmParams = { name: 'AES-GCM', iv: bs(data.subarray(0, 12)), ...(aad ? { additionalData: bs(te.encode(aad)) } : {}) };
+  return new Uint8Array(await subtle().decrypt(params, key, bs(data.subarray(12))));
 }
 
 // ── JSON envelopes ("v2.<base64(iv||ciphertext)>") ───────────────────────────
@@ -135,7 +136,7 @@ export const newKdfSalt = (): string => toB64(randomBytes(16));
 // ── Recovery phrase / master key ─────────────────────────────────────────────
 export const generateMnemonic = (): string => bip39.generateMnemonic(128);
 export const isValidMnemonic = (m: string): boolean => bip39.validateMnemonic(m.trim().toLowerCase().replace(/\s+/g, ' '));
-export async function mnemonicToMasterKey(mnemonic: string): Promise<Uint8Array> {
+export async function mnemonicToMasterKey(mnemonic: string): Promise<Uint8Array<ArrayBuffer>> {
   const seed = await bip39.mnemonicToSeed(mnemonic.trim().toLowerCase().replace(/\s+/g, ' '));
   return new Uint8Array(seed.subarray(0, 32));
 }
@@ -150,18 +151,18 @@ export interface KeyBundle {
 }
 
 export interface UnlockedKeys {
-  masterKey: Uint8Array;
+  masterKey: Uint8Array<ArrayBuffer>;
   mk: CryptoKey;                     // MK as AES-GCM key (wraps job keys, private key, calendar key)
   udk: CryptoKey;                    // user-data key (personal encrypted blobs)
   publicKey: string;                 // SPKI base64
-  privateKeyPkcs8: Uint8Array;
-  calendarKey: Uint8Array;
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>;
+  calendarKey: Uint8Array<ArrayBuffer>;
 }
 
 export const keyCheckOf = async (masterKey: Uint8Array): Promise<string> =>
   toB64(await sha256(await hkdf(masterKey, 'glassexpense/key-check/v2')));
 
-export async function generateKeyPair(): Promise<{ publicKey: string; privateKeyPkcs8: Uint8Array }> {
+export async function generateKeyPair(): Promise<{ publicKey: string; privateKeyPkcs8: Uint8Array<ArrayBuffer> }> {
   const pair = await subtle().generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
   return {
     publicKey: toB64(new Uint8Array(await subtle().exportKey('spki', pair.publicKey))),
@@ -170,13 +171,14 @@ export async function generateKeyPair(): Promise<{ publicKey: string; privateKey
 }
 
 export async function sessionFromMasterKey(masterKey: Uint8Array, bundle?: Partial<KeyBundle>): Promise<UnlockedKeys> {
-  const mk = await aesKey(masterKey);
-  const udk = await aesKey(await hkdf(masterKey, 'glassexpense/user-data/v2'));
+  const mkBytes = masterKey instanceof Uint8Array ? new Uint8Array(masterKey) : masterKey;
+  const mk = await aesKey(mkBytes);
+  const udk = await aesKey(await hkdf(mkBytes, 'glassexpense/user-data/v2'));
   if (!bundle?.private_key_encrypted || !bundle.calendar_key_encrypted || !bundle.public_key) {
     throw new Error('Key bundle is incomplete');
   }
   return {
-    masterKey, mk, udk,
+    masterKey: mkBytes, mk, udk,
     publicKey: bundle.public_key,
     privateKeyPkcs8: await open(mk, fromB64(bundle.private_key_encrypted), 'private-key'),
     calendarKey: await open(mk, fromB64(bundle.calendar_key_encrypted), 'calendar-key'),
@@ -208,14 +210,14 @@ export const rewrapMasterKey = async (masterKey: Uint8Array, wrapKey: CryptoKey)
   toB64(await seal(wrapKey, masterKey, 'master-key'));
 
 // ── Job keys ─────────────────────────────────────────────────────────────────
-export const generateJobKey = (): Uint8Array => randomBytes(32);
+export const generateJobKey = (): Uint8Array<ArrayBuffer> => randomBytes(32);
 
 /** Creator/self copy: sealed under MK (format identical to v1 job-key wrapping, so existing rows stay valid). */
 export const wrapJobKeyForSelf = async (mk: CryptoKey, jobKey: Uint8Array): Promise<string> => toB64(await seal(mk, jobKey));
-export const unwrapJobKeyForSelf = async (mk: CryptoKey, wrapped: string): Promise<Uint8Array> => open(mk, fromB64(wrapped));
+export const unwrapJobKeyForSelf = async (mk: CryptoKey, wrapped: string): Promise<Uint8Array<ArrayBuffer>> => open(mk, fromB64(wrapped));
 
 async function shareKey(privateKeyPkcs8: Uint8Array, otherPublicSpki: string, jobId: string): Promise<CryptoKey> {
-  const priv = await subtle().importKey('pkcs8', privateKeyPkcs8, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const priv = await subtle().importKey('pkcs8', bs(privateKeyPkcs8), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   const pub = await subtle().importKey('spki', fromB64(otherPublicSpki), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const shared = new Uint8Array(await subtle().deriveBits({ name: 'ECDH', public: pub }, priv, 256));
   return aesKey(await hkdf(shared, `glassexpense/job-share/v2|${jobId}`));
@@ -225,17 +227,17 @@ async function shareKey(privateKeyPkcs8: Uint8Array, otherPublicSpki: string, jo
 export async function wrapJobKeyForMember(senderPrivatePkcs8: Uint8Array, recipientPublicSpki: string, jobId: string, jobKey: Uint8Array): Promise<string> {
   return toB64(await seal(await shareKey(senderPrivatePkcs8, recipientPublicSpki, jobId), jobKey, aad.jobShare(jobId)));
 }
-export async function unwrapJobKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, jobId: string, wrapped: string): Promise<Uint8Array> {
+export async function unwrapJobKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, jobId: string, wrapped: string): Promise<Uint8Array<ArrayBuffer>> {
   return open(await shareKey(myPrivatePkcs8, senderPublicSpki, jobId), fromB64(wrapped), aad.jobShare(jobId));
 }
 
 // ── Organization keys (same ECDH + HKDF + AES-GCM pattern as job keys) ───────
-export const generateOrgKey = (): Uint8Array => randomBytes(32);
+export const generateOrgKey = (): Uint8Array<ArrayBuffer> => randomBytes(32);
 export const wrapOrgKeyForSelf = async (mk: CryptoKey, orgKey: Uint8Array): Promise<string> => toB64(await seal(mk, orgKey));
-export const unwrapOrgKeyForSelf = async (mk: CryptoKey, wrapped: string): Promise<Uint8Array> => open(mk, fromB64(wrapped));
+export const unwrapOrgKeyForSelf = async (mk: CryptoKey, wrapped: string): Promise<Uint8Array<ArrayBuffer>> => open(mk, fromB64(wrapped));
 
 async function orgShareKey(privateKeyPkcs8: Uint8Array, otherPublicSpki: string, orgId: string): Promise<CryptoKey> {
-  const priv = await subtle().importKey('pkcs8', privateKeyPkcs8, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const priv = await subtle().importKey('pkcs8', bs(privateKeyPkcs8), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   const pub = await subtle().importKey('spki', fromB64(otherPublicSpki), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const shared = new Uint8Array(await subtle().deriveBits({ name: 'ECDH', public: pub }, priv, 256));
   return aesKey(await hkdf(shared, `glassexpense/org-share/v2|${orgId}`));
@@ -244,7 +246,7 @@ async function orgShareKey(privateKeyPkcs8: Uint8Array, otherPublicSpki: string,
 export async function wrapOrgKeyForMember(senderPrivatePkcs8: Uint8Array, recipientPublicSpki: string, orgId: string, orgKey: Uint8Array): Promise<string> {
   return toB64(await seal(await orgShareKey(senderPrivatePkcs8, recipientPublicSpki, orgId), orgKey, aad.orgShare(orgId)));
 }
-export async function unwrapOrgKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, orgId: string, wrapped: string): Promise<Uint8Array> {
+export async function unwrapOrgKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, orgId: string, wrapped: string): Promise<Uint8Array<ArrayBuffer>> {
   return open(await orgShareKey(myPrivatePkcs8, senderPublicSpki, orgId), fromB64(wrapped), aad.orgShare(orgId));
 }
 
@@ -257,9 +259,9 @@ export async function fingerprint(publicKeySpki: string): Promise<string> {
 // ── Agent inbox (jobs created through an API key with agent access) ──────────
 // The server creates the job and seals its key under this per-API-key inbox key. Derived from the master key, so the browser can always
 // recompute it (even after the API key is deleted), open the job key and re-seal it under the master key.
-export const agentInboxKey = (masterKey: Uint8Array, apiKeyId: string): Promise<Uint8Array> =>
+export const agentInboxKey = (masterKey: Uint8Array, apiKeyId: string): Promise<Uint8Array<ArrayBuffer>> =>
   hkdf(masterKey, `glassexpense/agent-inbox/v2|${apiKeyId}`);
-export async function unwrapAgentInboxJobKey(inbox: Uint8Array, jobId: string, wrapped: string): Promise<Uint8Array> {
+export async function unwrapAgentInboxJobKey(inbox: Uint8Array, jobId: string, wrapped: string): Promise<Uint8Array<ArrayBuffer>> {
   return open(await aesKey(inbox), fromB64(wrapped), aad.agentInbox(jobId));
 }
 
@@ -287,7 +289,7 @@ export async function createApiKeySecrets(calendarKey: Uint8Array): Promise<{ fu
 }
 
 /** Reference implementation for API-key callers: recover the calendar key from the wrapped copy + decrypt part. */
-export async function unwrapCalendarKeyWithApiKey(wrappedCalendarKey: string, decryptPart: string): Promise<Uint8Array> {
+export async function unwrapCalendarKeyWithApiKey(wrappedCalendarKey: string, decryptPart: string): Promise<Uint8Array<ArrayBuffer>> {
   const wrapKey = await aesKey(await hkdf(fromB64(decryptPart), 'glassexpense/apikey-calendar/v2'));
   return open(wrapKey, fromB64(wrappedCalendarKey.slice(ENVELOPE_PREFIX.length)), 'apikey-calendar');
 }

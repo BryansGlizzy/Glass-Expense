@@ -4,7 +4,8 @@ import { api, getSession, requireJobKey, invalidate } from '../e2ee/session';
 import { listJobs, getJob, writeJob, getBlob, uuid, type JobBlob, type JobView } from '../e2ee/store';
 import { listOrgs, listOrgMembers, listOrgAssignments, getOrgKey } from '../e2ee/orgs';
 import { invoicesApi } from '../invoice/client';
-import { todayIso } from '../invoice/model';
+import { createEmptyInvoice, todayIso } from '../invoice/model';
+import type { JobIntake } from '../invoice/intake';
 import type {
   AppRecordScope, AppRecordView, EstimateLineInput, GeAddonSdk, JobAttachmentMeta, JobAttachmentView,
 } from './types';
@@ -59,10 +60,18 @@ export function createAddonSdk(addonId: string): GeAddonSdk {
       async updateIntake(jobId, patch) {
         const job = await getJob(jobId);
         if (!job || job.locked) throw new Error('Job not found or locked');
-        const existingIntake = job.intake ?? { v: 1 as const, source: 'manual' as const };
-        const nextIntake = {
+        const existingIntake: JobIntake = job.intake ?? {
+          v: 1,
+          source: 'manual',
+          contact: {},
+          services: [],
+          partsPolicy: 'unknown',
+          extra: {},
+          warnings: [],
+        };
+        const nextIntake: JobIntake = {
           ...existingIntake,
-          v: 1 as const,
+          v: 1,
           vehicle: { ...(existingIntake.vehicle ?? {}), ...(patch.vehicle ?? {}) },
           fields: { ...(existingIntake.fields ?? {}), ...(patch.fields ?? {}) },
         };
@@ -74,38 +83,55 @@ export function createAddonSdk(addonId: string): GeAddonSdk {
 
       async appendEstimateItems(jobId: string, items: EstimateLineInput[]) {
         if (!items.length) throw new Error('At least one line item is required');
-        const list = await invoicesApi.listForJob(jobId);
-        const draft = list.find(r => r.invoice.docType === 'estimate');
-        const newLines = items.map(it => ({
-          id: uuid(),
-          kind: it.kind || 'custom',
-          description: it.description.slice(0, 300),
-          quantity: Number(it.quantity) || 1,
-          unitPrice: Math.round((Number(it.unitPrice) || 0) * 100) / 100,
-          taxable: true,
-        }));
+        const all = await invoicesApi.list();
+        const draft = all.find(r => r.job_id === jobId && r.invoice.meta?.docType === 'estimate');
+        const addedLabor = items
+          .filter(it => it.kind === 'labor')
+          .map(it => ({
+            id: uuid(),
+            description: it.description.slice(0, 300),
+            technician: session.username,
+            hours: Number(it.quantity) || 1,
+            rate: Math.round((Number(it.unitPrice) || 0) * 100) / 100,
+          }));
+        const addedParts = items
+          .filter(it => it.kind !== 'labor')
+          .map(it => ({
+            id: uuid(),
+            partNumber: '',
+            description: it.description.slice(0, 300),
+            quantity: Number(it.quantity) || 1,
+            unitPrice: Math.round((Number(it.unitPrice) || 0) * 100) / 100,
+          }));
 
         if (draft) {
           const updated = {
             ...draft.invoice,
-            lines: [...(draft.invoice.lines || []), ...newLines],
+            laborItems: [...(draft.invoice.laborItems || []), ...addedLabor],
+            partItems: [...(draft.invoice.partItems || []), ...addedParts],
           };
           await invoicesApi.update(draft.id, updated, draft.rev);
           return { invoiceId: draft.id };
         }
 
         const job = await getJob(jobId);
-        const created = await invoicesApi.create(jobId, {
-          docType: 'estimate',
-          issueDate: todayIso(),
+        const inv = createEmptyInvoice({
+          meta: {
+            docType: 'estimate',
+            status: 'Estimate',
+            date: todayIso(),
+            invoiceNumber: job?.invoice_number || '',
+          },
           customer: {
             name: job?.client_name || '',
             email: job?.client_email || '',
             phone: job?.client_phone || '',
             address: job?.client_address || '',
           },
-          lines: newLines,
-        } as any);
+          laborItems: addedLabor,
+          partItems: addedParts,
+        });
+        const created = await invoicesApi.create(jobId, inv);
         return { invoiceId: created.id };
       },
     },

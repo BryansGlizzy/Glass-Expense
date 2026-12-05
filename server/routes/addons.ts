@@ -143,10 +143,11 @@ export async function registerAddonRoutes(app: Express, io: Server) {
   });
 
   // ── Sandboxed Static Serving for Addon Client Bundles & Assets ────────────
-  app.get('/addons/:addonId/*', (req, res) => {
-    const addon = getLoadedAddon(req.params.addonId);
+  app.get('/addons/:addonId/{*filepath}', (req, res) => {
+    const addon = getLoadedAddon(String(req.params.addonId || ''));
     if (!addon || !addon.enabled) return res.status(404).send('Addon not found');
-    const rel = String((req.params as any)[0] || '').replace(/^\/+/, '');
+    const rawFp = (req.params as any).filepath;
+    const rel = (Array.isArray(rawFp) ? rawFp.join('/') : String(rawFp || '')).replace(/^\/+/, '');
     if (!rel || rel.includes('..') || rel.startsWith('server/') || rel.startsWith('dist/server/') || path.basename(rel).startsWith('.')) {
       return res.status(403).send('Forbidden');
     }

@@ -178,7 +178,7 @@ async function startServer() {
     const distDir = path.join(ROOT_DIR, 'dist');
     if (!fs.existsSync(path.join(distDir, 'index.html'))) console.warn('dist/index.html not found. Run `npm run build` first.');
     app.use(express.static(distDir));
-    app.get('*', (req, res) => res.sendFile(path.join(distDir, 'index.html')));
+    app.get('/{*splat}', (req, res) => res.sendFile(path.join(distDir, 'index.html')));
   }
 
   // Central error handler: consistent JSON, no internals leaked.
