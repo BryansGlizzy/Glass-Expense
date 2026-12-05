@@ -145,13 +145,13 @@ export default function AddonsSettings() {
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/5">
                   {addon.enabled ? (
-                    <Link
-                      to={addon.routePrefix}
+                    <a
+                      href={addon.routePrefix}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#7c3bed] hover:bg-[#6b33cc] text-white text-xs font-medium"
                     >
                       <span>Open App</span>
                       <ExternalLink className="w-3.5 h-3.5" />
-                    </Link>
+                    </a>
                   ) : (
                     <span className="text-xs text-gray-500">Enable to launch</span>
                   )}

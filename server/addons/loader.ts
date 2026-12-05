@@ -269,3 +269,71 @@ export async function uninstallRuntimeAddon(id: string): Promise<boolean> {
   await discoverAddons();
   return true;
 }
+
+const escapeHtmlAttr = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * Rewrites `index.html` `<head>` metadata for `/apps/:addonId` requests so mobile browsers
+ * (especially iOS Safari, which ignores JS-mutated manifest/icon tags) install the addon
+ * as its own standalone Home Screen PWA instead of GlassExpense.
+ */
+export function rewriteHtmlForAddon(html: string, reqPath: string): string {
+  const match = /^\/apps\/([a-z0-9][a-z0-9_-]{0,31})(?:\/.*)?$/i.exec(reqPath);
+  if (!match || reqPath.endsWith('/manifest.webmanifest')) return html;
+
+  const addon = getLoadedAddon(match[1]);
+  if (!addon || !addon.enabled) return html;
+
+  const m = addon.manifest;
+  const resolveIcon = (raw: string) =>
+    raw.startsWith('/') ? raw : `/addons/${addon.id}/${raw.replace(/^\/+/, '')}`;
+
+  const parsedIcons = (m.pwa?.icons ?? []).map((ic) => {
+    if (typeof ic === 'string') {
+      const src = resolveIcon(ic);
+      return { src, sizes: src.includes('512') ? '512x512' : '192x192', type: src.endsWith('.svg') ? 'image/svg+xml' : 'image/png' };
+    }
+    const src = resolveIcon(ic.src);
+    return { src, sizes: ic.sizes || '192x192', type: ic.type || (src.endsWith('.svg') ? 'image/svg+xml' : 'image/png') };
+  });
+
+  // iOS Safari requires PNG for apple-touch-icon (it ignores SVGs for Home Screen tiles).
+  const seenApple = new Set<string>();
+  const pngIcons = parsedIcons.filter(ic => {
+    if (!(ic.type === 'image/png' || /\.png($|\?)/i.test(ic.src))) return false;
+    const key = `${ic.src}|${ic.sizes}`;
+    if (seenApple.has(key)) return false;
+    seenApple.add(key);
+    return true;
+  });
+  const appleIcons = pngIcons.length
+    ? pngIcons
+    : [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }];
+  const favicon = parsedIcons[0] ?? { src: '/icon-192.png', sizes: '192x192', type: 'image/png' };
+
+  const title = escapeHtmlAttr(m.name);
+  const shortName = escapeHtmlAttr(m.shortName || m.name);
+  const description = escapeHtmlAttr(m.pwa?.description || m.description || `${m.name} for GlassExpense`);
+  const themeColor = escapeHtmlAttr(m.pwa?.themeColor || '#121317');
+  const manifestHref = `/apps/${addon.id}/manifest.webmanifest`;
+
+  let out = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
+    .replace(/<meta\s+name=["']description["'][^>]*>/i, `<meta name="description" content="${description}" />`)
+    .replace(/<meta\s+name=["']theme-color["'][^>]*>/i, `<meta name="theme-color" content="${themeColor}" />`)
+    .replace(/<meta\s+name=["']apple-mobile-web-app-title["'][^>]*>/i, `<meta name="apple-mobile-web-app-title" content="${shortName}" />`);
+
+  // Strip ALL manifest, favicon, and apple-touch-icon links (vite-plugin-pwa injects a second manifest link in dist/index.html)
+  const headTags = [
+    `<link rel="manifest" href="${manifestHref}" />`,
+    `<link rel="icon" type="${escapeHtmlAttr(favicon.type)}" sizes="${escapeHtmlAttr(favicon.sizes)}" href="${escapeHtmlAttr(favicon.src)}" />`,
+    ...appleIcons.map(ic => `<link rel="apple-touch-icon" sizes="${escapeHtmlAttr(ic.sizes)}" href="${escapeHtmlAttr(ic.src)}" />`),
+  ].join('\n    ');
+
+  out = out
+    .replace(/\s*<link\s+rel=["'](?:manifest|icon|apple-touch-icon)["'][^>]*>/gi, '')
+    .replace(/<\/head>/i, `\n    ${headTags}\n  </head>`);
+
+  return out;
+}

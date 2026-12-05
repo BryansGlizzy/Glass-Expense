@@ -19,6 +19,7 @@ import { registerSettingsRoutes } from './routes/settings.js';
 import { registerDataRoutes } from './routes/data.js';
 import { registerOrgRoutes } from './routes/orgs.js';
 import { registerAddonRoutes } from './routes/addons.js';
+import { rewriteHtmlForAddon } from './addons/loader.js';
 import { registerLegacyRoutes } from './routes/legacy.js';
 import { registerAgentRoutes } from './routes/agent.js';
 import { serverCryptoAvailable } from './server-crypto.js';
@@ -172,13 +173,35 @@ async function startServer() {
         fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/data/**', '**/secrets/**', '**/server/**', '**/scripts/**', '**/tests/**', '**/*firebase*adminsdk*', '**/*.db', '**/*.db-*'] },
       },
     });
+    // Serve addon routes with per-addon <head> PWA metadata (required for iOS Safari Add to Home Screen)
+    app.get(['/apps/:addonId', '/apps/:addonId/{*splat}'], async (req, res, next) => {
+      if (req.path.endsWith('/manifest.webmanifest')) return next();
+      try {
+        const rawHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(rewriteHtmlForAddon(transformed, req.path));
+      } catch (err) {
+        return next(err);
+      }
+    });
     app.use(vite.middlewares);
     console.warn('[dev] Running with the Vite dev server. Never run this mode on a public host.');
   } else {
     const distDir = path.join(ROOT_DIR, 'dist');
-    if (!fs.existsSync(path.join(distDir, 'index.html'))) console.warn('dist/index.html not found. Run `npm run build` first.');
+    const indexPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexPath)) console.warn('dist/index.html not found. Run `npm run build` first.');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (req, res) => res.sendFile(path.join(distDir, 'index.html')));
+    app.get('/{*splat}', (req, res) => {
+      if (req.path.startsWith('/apps/') && !req.path.endsWith('/manifest.webmanifest') && fs.existsSync(indexPath)) {
+        const baseHtml = fs.readFileSync(indexPath, 'utf8');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(rewriteHtmlForAddon(baseHtml, req.path));
+      }
+      res.sendFile(indexPath);
+    });
   }
 
   // Central error handler: consistent JSON, no internals leaked.

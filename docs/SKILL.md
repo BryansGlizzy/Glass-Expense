@@ -11,7 +11,7 @@ Concise, no-fluff technical reference for building **GlassExpense Addons** and p
 
 ## 1. GlassExpense Architecture & Core Context
 
-- **Stack:** React 19 + Vite 6 + Tailwind v4 (`src/`), Express 4 + Socket.IO 4 + SQLite (`better-sqlite3`, WAL mode) (`server/`), PWA (`vite-plugin-pwa`), Capacitor Android.
+- **Stack:** React 19 + Vite 8 + Tailwind v4 (`src/`), Express 5 + Socket.IO 4 + SQLite (`better-sqlite3`, WAL mode) (`server/`), PWA (`vite-plugin-pwa` v2), Capacitor 9 Android.
 - **Zero-Knowledge E2EE (v2):**
   - `password` → PBKDF2-SHA256 (600k) → `authKey` (server login) + `wrapKey` (device-only, unwraps Master Key `MK`).
   - `MK` (from 12-word BIP-39 phrase) seals: ECDH P-256 keypair, `calendarKey`, `UDK` (personal `user_blobs`: `tags`, `tax_settings`, `tax_mappings`, `w2_forms`, `invoice_template`, `invoice_packages`, `ai_settings`, `preferences`), `orgKey` (per org), and each owned `jobKey` (32-byte AES-256-GCM).
@@ -61,7 +61,10 @@ my-addon/
   "pwa": {
     "themeColor": "#e7effb",
     "backgroundColor": "#e7effb",
-    "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+    "icons": [
+      { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+      { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    ]
   },
   "entry": {
     "client": "dist/client/index.js",
@@ -218,4 +221,5 @@ Requires `SERVER_WRAP_KEY` (32-byte base64) on the GE server + **Agent access** 
 3. **Never bundle React in an addon client build** — alias `react` to `window.__GE_ADDON_RUNTIME__.React`.
 4. **Always scope addon CSS** (e.g. `.my-addon-root`) so styles never leak into GlassExpense Core.
 5. **Preserve Invariant C6** if ever modifying `JobBlob` in GE Core (`store.ts`, `handlers/jobs.ts`, `agent-core.ts`, `migration.ts`) and keep `/api/agent/v1/jobs/:id`'s external response keys backward-compatible.
-6. **Never run `npm audit fix --force`** in `glassexpense` (it downgrades `vite-plugin-pwa` and `socket.io-client`).
+6. **Always include PNG icons (`192x192` and `512x512`) in `pwa.icons`** — GlassExpense dynamically rewrites `<head>` (`manifest`, `apple-mobile-web-app-title`, `apple-touch-icon`, `theme-color`) for every `/apps/<id>` route, and iOS Safari requires PNGs (it ignores SVGs for Home Screen tiles).
+7. **Never run `npm audit fix --force`** in `glassexpense` (it downgrades `vite-plugin-pwa` and `socket.io-client`).

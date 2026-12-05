@@ -15,8 +15,9 @@ my-addon/
 │   └── server/
 │       └── index.js        # Optional Express router mounted at /api/addons/<id>/*
 └── assets/
-    ├── icon-192.png        # Optional PWA icons
-    └── icon-512.png
+    ├── icon-192.png        # Required PNG icons for iOS & Android Home Screen install
+    ├── icon-512.png
+    └── icon.svg            # Optional vector icon for browser tabs / favicons
 ```
 
 ### `ge-addon.json` Manifest
@@ -31,7 +32,13 @@ my-addon/
   "pwa": {
     "themeColor": "#0f172a",
     "backgroundColor": "#0f172a",
-    "icons": ["assets/icon-192.png", "assets/icon-512.png"]
+    "description": "Mobile technician PWA for VIN/plate OCR, job photos, mileage, and fleet tracking.",
+    "icons": [
+      { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+      { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+      { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+      { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    ]
   },
   "entry": {
     "client": "dist/client/index.js",
@@ -149,7 +156,20 @@ Restart GlassExpense (`npm run dev` or `npm start`) — it automatically discove
 
 ---
 
-## 5. Standalone Mobile PWA Behavior
-Every enabled addon automatically gets its own Web App Manifest at `/apps/<id>/manifest.webmanifest` with `start_url: "/apps/<id>"`, `scope: "/apps/<id>"`, and `display: "standalone"`. Opening `/apps/<id>` on iOS Safari or Android Chrome and tapping **Add to Home Screen** installs it as its own dedicated app icon.
+## 5. Standalone Mobile PWA Behavior (iOS Safari & Android Chrome)
+
+GlassExpense handles standalone subpath PWA installation **dynamically for every enabled addon** — you do not need a separate subdomain or any changes in GlassExpense Core.
+
+### What GlassExpense Does Automatically
+1. **Dynamic Web App Manifest:** Serves `/apps/<id>/manifest.webmanifest` with `id`, `start_url`, and `scope` set to your addon's `routePrefix` (`/apps/<id>`), `display: "standalone"`, and your `pwa` metadata/icons.
+2. **Server-Side `<head>` Injection (Critical for iOS Safari):** When a browser loads `/apps/<id>` (or any subpath under it), Express rewrites the HTML `<head>` before sending it — replacing `<title>`, `<meta name="description">`, `<meta name="theme-color">`, `<meta name="apple-mobile-web-app-title">`, `<link rel="manifest">`, `<link rel="icon">`, and `<link rel="apple-touch-icon">` with your addon's values. (iOS Safari ignores JS-mutated manifest/icon tags, so server-side rewriting is what makes **Share → Add to Home Screen** install your addon instead of GlassExpense.)
+3. **Service Worker Bypass & Full-Page Launch:** GlassExpense's Workbox service worker excludes `/^\/apps\//` from `navigateFallback`, and the Installed Apps launcher uses full-page `<a href="/apps/<id>">` links so iOS Safari always receives your addon's rewritten `<head>` on first open.
+
+### Developer Checklist for Clean iOS & Android Installs
+- **Provide PNG icons (`192x192` and `512x512`) in `assets/`:** iOS Safari **ignores SVG files** for `apple-touch-icon` and Home Screen tiles. Always include both `assets/icon-192.png` and `assets/icon-512.png` in `pwa.icons` (you may also include an SVG for desktop favicons). If no PNG is declared, GlassExpense falls back to `/icon-192.png`.
+- **Declare both `any` and `maskable` icon entries:** Android uses `maskable` for adaptive squircle/circle crops; keep your icon artwork centered within the inner ~75–80% safe zone.
+- **Set a concise `shortName` (≤ 12 characters):** Used as `apple-mobile-web-app-title` and the Home Screen label under the icon (e.g. `"GE Auto"`).
+- **Set `pwa.themeColor` and `pwa.backgroundColor`:** Controls the mobile status bar and splash screen background.
+- **Include `assets/` in release tarballs:** Make sure your packaging command includes `assets/` alongside `ge-addon.json` and `dist/` (`tar -czf my-addon.tar.gz ge-addon.json dist/ assets/`). Only paths under `dist/client/` and `assets/` are served publicly at `/addons/<id>/*`.
 
 See a complete minimal working example in [`docs/examples/hello-addon/`](./examples/hello-addon/).

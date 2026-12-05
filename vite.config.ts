@@ -57,8 +57,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Prevent SW from serving index.html for API, upload, addon assets, or per-addon PWA manifests
-          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/vendor\//, /^\/addons\//, /manifest\.webmanifest$/],
+          // Prevent SW from serving root index.html for API, upload, addon assets, or /apps/* standalone addon PWAs
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/vendor\//, /^\/addons\//, /^\/apps\//, /manifest\.webmanifest$/],
           // Suppress source map warnings in production
           sourcemap: false,
           // Cache the app shell and static assets (the large OCR assets are cached on first use instead)

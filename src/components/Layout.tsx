@@ -120,9 +120,9 @@ export default function Layout() {
                         Installed Apps
                       </div>
                       {enabledAddons.map(a => (
-                        <Link
+                        <a
                           key={a.id}
-                          to={a.routePrefix}
+                          href={a.routePrefix}
                           onClick={() => setAppSwitcherOpen(false)}
                           className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 transition-colors"
                         >
@@ -133,7 +133,7 @@ export default function Layout() {
                             <div className="text-sm font-medium text-white truncate">{a.name}</div>
                             <div className="text-[11px] text-gray-400 truncate">{a.routePrefix}</div>
                           </div>
-                        </Link>
+                        </a>
                       ))}
                     </div>
                   )}
@@ -257,9 +257,9 @@ export default function Layout() {
                   <div className="space-y-2.5">
                     <p className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.2em] px-1">Installed Apps</p>
                     {enabledAddons.map(a => (
-                      <Link
+                      <a
                         key={a.id}
-                        to={a.routePrefix}
+                        href={a.routePrefix}
                         onClick={closeMenu}
                         className="flex items-center space-x-3 p-3.5 rounded-2xl bg-[#7c3bed]/15 border border-[#7c3bed]/30 hover:bg-[#7c3bed]/25 transition-all active:scale-[0.98]"
                       >
@@ -270,7 +270,7 @@ export default function Layout() {
                           <div className="font-medium text-white truncate">{a.name}</div>
                           <div className="text-[11px] text-gray-400 truncate">{a.routePrefix}</div>
                         </div>
-                      </Link>
+                      </a>
                     ))}
                   </div>
                 )}
