@@ -97,6 +97,9 @@ function createRpcSdk(meta) {
     tax: {
       setContribution: (taxYear, data) => rpc('tax.setContribution', [taxYear, data]),
     },
+    location: {
+      getCurrentPosition: (opts) => rpc('location.getCurrentPosition', [opts]),
+    },
     proxyFetch: (proxyName, subpath, init) => rpc('proxyFetch', [proxyName, subpath, init]),
     getProxyEnv: () => rpc('getProxyEnv'),
     addonFetch: (subpath, init) => rpc('addonFetch', [subpath, init]),

@@ -489,6 +489,44 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
       },
     },
 
+    location: {
+      /**
+       * Runs Geolocation in the top-level host origin so iOS Safari / WebKit site permissions
+       * granted to GlassExpense work seamlessly inside opaque-origin sandboxed addon iframes.
+       */
+      getCurrentPosition: async (opts = {}) => {
+        need(['geolocation', 'tax:provide_mileage']);
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          throw new Error('Location services are not supported in this browser.');
+        }
+        return new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            }),
+            (err) => {
+              if (err.code === err.PERMISSION_DENIED) {
+                reject(new Error('Location permission denied. Enable location access for this site in your browser settings.'));
+              } else if (err.code === err.POSITION_UNAVAILABLE) {
+                reject(new Error('Could not determine your current location.'));
+              } else if (err.code === err.TIMEOUT) {
+                reject(new Error('Location request timed out. Try again or type the address manually.'));
+              } else {
+                reject(new Error(err.message || 'Location lookup failed.'));
+              }
+            },
+            {
+              enableHighAccuracy: Boolean(opts?.enableHighAccuracy),
+              timeout: Math.min(30_000, Math.max(2_000, Number(opts?.timeout) || 12_000)),
+              maximumAge: Math.max(0, Number(opts?.maximumAge) ?? 60_000),
+            },
+          );
+        });
+      },
+    },
+
     async proxyFetch<T = any>(
       proxyName: string,
       subpath = '',

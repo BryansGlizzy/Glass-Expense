@@ -81,7 +81,16 @@ app.use('/updates', express.static(UPDATES_DIR, { index: false, dotfiles: 'deny'
 app.use('/updates', (req, res) => res.status(404).send('Update bundle not found.'));
 
 const publicDir = path.join(ROOT_DIR, 'public');
-if (fs.existsSync(publicDir)) app.use(express.static(publicDir));
+if (fs.existsSync(publicDir)) {
+  app.use(express.static(publicDir, {
+    setHeaders: (res, filePath) => {
+      // Allow opaque-origin sandboxed addon iframes to render GlassExpense's public PWA icon.
+      if (/\/icon-(192|512)\.png$/i.test(filePath)) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      }
+    },
+  }));
+}
 
 // ── Misc public endpoints ───────────────────────────────────────────────────
 app.get('/api/info', (req, res) => {

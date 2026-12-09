@@ -134,6 +134,9 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
         tax: {
           setContribution: (taxYear, data) => rpc('tax.setContribution', [taxYear, data]),
         },
+        location: {
+          getCurrentPosition: (opts) => rpc('location.getCurrentPosition', [opts]),
+        },
         proxyFetch: (proxyName, subpath, init) => rpc('proxyFetch', [proxyName, subpath, init]),
         getProxyEnv: () => rpc('getProxyEnv'),
         addonFetch: (subpath, init) => rpc('addonFetch', [subpath, init]),
@@ -259,6 +262,7 @@ export function attachSandboxHostBridge(params: {
         return { result: await sdk.ai.ocrTextLocal(file) };
       }
       case 'tax.setContribution': return { result: await sdk.tax.setContribution(args[0], args[1]) };
+      case 'location.getCurrentPosition': return { result: await sdk.location.getCurrentPosition(args[0]) };
       case 'proxyFetch': return { result: await sdk.proxyFetch(args[0], args[1], args[2]) };
       case 'getProxyEnv': return { result: await sdk.getProxyEnv() };
       case 'addonFetch': return { result: await sdk.addonFetch(args[0], args[1]) };
@@ -273,6 +277,13 @@ export function attachSandboxHostBridge(params: {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ge:sandbox-ready') {
+      const icons = (addon.pwa?.icons || []).map(i => (typeof i === 'string' ? { src: i, sizes: '' } : i));
+      const preferredIcon = icons.find(i => i.sizes?.includes('192') || /\.png$/i.test(i.src)) || icons[0];
+      const iconRel = preferredIcon?.src ? preferredIcon.src.replace(/^\/+/, '') : '';
+      const assetBase = addon.scope === 'user' && addon.installToken
+        ? `/addons/u/${encodeURIComponent(addon.installToken)}`
+        : `/addons/${encodeURIComponent(addon.id)}`;
+      const addonIconUrl = iconRel ? `${window.location.origin}${assetBase}/${iconRel}` : undefined;
       iframe.contentWindow.postMessage({
         type: 'ge:bootstrap',
         code: bundleCode,
@@ -284,6 +295,7 @@ export function attachSandboxHostBridge(params: {
           host: {
             ...sdk.host,
             iconUrl: `${window.location.origin}${sdk.host.iconUrl}`,
+            ...(addonIconUrl ? { addonIconUrl } : {}),
           },
         },
       }, '*');

@@ -344,7 +344,11 @@ export async function registerAddonRoutes(app: Express, io: Server) {
     const origins: string[] = [];
     try { origins.push(new URL(APP_URL).origin); } catch { /* ignore */ }
     const reqHost = req.get('host');
-    if (reqHost) origins.push(`${req.protocol}://${reqHost}`);
+    if (reqHost) {
+      origins.push(`${req.protocol}://${reqHost}`);
+      const xfProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+      if (xfProto === 'https' || xfProto === 'http') origins.push(`${xfProto}://${reqHost}`);
+    }
     const bg = typeof req.query.bg === 'string' ? req.query.bg : undefined;
     const { html, csp } = renderSandboxHostPage({ bg, hostOrigins: origins });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -368,6 +372,7 @@ export async function registerAddonRoutes(app: Express, io: Server) {
     if (!abs.startsWith(path.resolve(addon.dir) + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
       return res.status(404).send('Not found');
     }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.sendFile(abs);
   });
 
@@ -385,6 +390,9 @@ export async function registerAddonRoutes(app: Express, io: Server) {
     const abs = path.resolve(addon.dir, rel);
     if (!abs.startsWith(path.resolve(addon.dir) + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
       return res.status(404).send('Not found');
+    }
+    if (rel.startsWith('assets/')) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
     res.sendFile(abs);
   });
