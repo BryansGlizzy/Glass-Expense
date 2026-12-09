@@ -9,12 +9,14 @@
  * Pure: needs no running server. Run: npx tsx tests/addons.sandbox.test.ts
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertAddonPermission } from '../src/addons/sdk.ts';
-import { buildSandboxSrcDoc, iframeAllowAttr } from '../src/addons/sandboxBridge.ts';
+import { buildSandboxIframeUrl, iframeAllowAttr } from '../src/addons/sandboxBridge.ts';
+import { renderSandboxHostPage, SANDBOX_SCRIPT_HASH } from '../server/addons/sandbox.ts';
 import { validateProxyRules, executeAddonProxy } from '../server/addons/proxy.ts';
 import { assertSafeTarArchive, diffManifestSecurity, validateManifest } from '../server/addons/loader.ts';
 import { assertSafeProxyUrl } from '../server/security.ts';
@@ -33,16 +35,29 @@ await t('SDK permission enforcement blocks undeclared permissions and allows dec
   assert.throws(() => assertAddonPermission('test-addon', granted, 'invoices:draft'), /missing required permission: invoices:draft/);
 });
 
-await t('iframe sandbox CSP locks connect-src to none and only grants camera/geolocation when declared', () => {
+await t('sandbox host page uses SHA-256 CSP (no unsafe-inline script), locks connect-src to none, and scopes features', () => {
   assert.equal(iframeAllowAttr(['jobs:read']), 'clipboard-write');
   assert.equal(iframeAllowAttr(['jobs:attachments', 'geolocation']), 'camera; geolocation; clipboard-write');
-  const html = buildSandboxSrcDoc({
+  const url = buildSandboxIframeUrl({
     id: 'demo', name: 'Demo', shortName: 'Demo', version: '1.0.0', description: null,
-    routePrefix: '/apps/demo', sandbox: 2, scope: 'user', pwa: null, permissions: ['jobs:read'],
+    routePrefix: '/apps/demo', sandbox: 2, scope: 'user', pwa: { backgroundColor: '#f3f6fb' }, permissions: ['jobs:read'],
     source: 'user', repository: null, enabled: true, clientEntryUrl: '', manifestUrl: '', hasServerApi: false,
-  }, 'https://ge.example.com');
-  assert.ok(html.includes("connect-src 'none'"), 'sandbox iframe must block direct network requests');
-  assert.ok(html.includes("default-src 'none'"));
+  });
+  assert.equal(url, '/addons/__sandbox__?bg=%23f3f6fb');
+
+  const { html, csp } = renderSandboxHostPage({ bg: 'red; background:url(https://evil.com)', hostOrigins: ['https://ge.example.com'] });
+  assert.ok(html.includes('background: #121317'), 'hostile bg must fall back to default hex');
+  assert.ok(csp.includes("connect-src 'none'"), 'sandbox iframe must block direct network requests');
+  assert.ok(csp.includes("default-src 'none'"));
+  assert.ok(csp.includes("frame-ancestors 'self'"));
+  assert.ok(csp.includes(`script-src 'sha256-${SANDBOX_SCRIPT_HASH}' blob:`));
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(csp), 'script-src must not allow unsafe-inline');
+
+  // Verify the inline script body hashes byte-for-byte to the advertised CSP sha256 digest
+  const m = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(m && m[1], 'bootstrap module script must exist');
+  const actualHash = crypto.createHash('sha256').update(m[1], 'utf8').digest('base64');
+  assert.equal(actualHash, SANDBOX_SCRIPT_HASH);
 });
 
 await t('declarative proxy validation blocks secret env vars and validates rules strictly', () => {

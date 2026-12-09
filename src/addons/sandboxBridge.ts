@@ -17,12 +17,19 @@ export function iframeAllowAttr(permissions: readonly string[]): string {
 }
 
 /**
- * Minimal bootstrap HTML executed inside `<iframe sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox">`.
- *
- * Security properties:
- * - Opaque `null` origin (no `allow-same-origin`): zero access to host DOM, cookies, localStorage, sessionStorage, token, or master_key.
- * - Strict CSP `connect-src 'none'`: addon cannot make direct network calls; all data & proxy calls MUST traverse the host RPC bridge.
- * - Binary files transfer zero-copy via ArrayBuffer transferables.
+ * Returns the dedicated HTTP-served sandbox host URL for `<iframe src=... sandbox="allow-scripts ...">`.
+ * Serving via `/addons/__sandbox__` (instead of `srcdoc`) gives the iframe its own strict HTTP
+ * `Content-Security-Policy` header (`script-src 'sha256-...' blob:; connect-src 'none'; frame-ancestors 'self'`)
+ * without inheriting the parent page's `script-src` or weakening GlassExpense's CSP.
+ */
+export function buildSandboxIframeUrl(addon: AddonSummary): string {
+  const rawBg = (addon.pwa?.backgroundColor || '#121317').trim();
+  const bg = /^#[0-9a-fA-F]{3,8}$/.test(rawBg) ? rawBg : '#121317';
+  return `/addons/__sandbox__?bg=${encodeURIComponent(bg)}`;
+}
+
+/**
+ * Legacy helper retained for compatibility/testing. Production mounts use `buildSandboxIframeUrl`.
  */
 export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): string {
   const bg = (addon.pwa?.backgroundColor || '#121317').replace(/[^#a-zA-Z0-9(),.\s-]/g, '');
@@ -311,6 +318,17 @@ export function attachSandboxHostBridge(params: {
     }
   };
 
+  const pingSandbox = () => {
+    try {
+      iframe.contentWindow?.postMessage({ type: 'ge:ping' }, '*');
+    } catch { /* ignore */ }
+  };
+
   window.addEventListener('message', onMessage);
-  return () => window.removeEventListener('message', onMessage);
+  iframe.addEventListener('load', pingSandbox);
+  pingSandbox();
+  return () => {
+    window.removeEventListener('message', onMessage);
+    iframe.removeEventListener('load', pingSandbox);
+  };
 }

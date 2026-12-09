@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { ArrowLeft, Puzzle } from 'lucide-react';
 import { fetchAddonList, loadEnabledAddons, getLoadedClientAddon } from '../addons/registry';
 import { createAddonSdk } from '../addons/sdk';
-import { attachSandboxHostBridge, buildSandboxSrcDoc, iframeAllowAttr } from '../addons/sandboxBridge';
+import { attachSandboxHostBridge, buildSandboxIframeUrl, iframeAllowAttr } from '../addons/sandboxBridge';
 import type { AddonSummary, GeAddonModule } from '../addons/types';
 import { getSession } from '../e2ee/session';
 
@@ -149,7 +149,7 @@ export default function AddonAppShell() {
         title={state.addon.name}
         sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
         allow={iframeAllowAttr(state.addon.permissions)}
-        srcDoc={buildSandboxSrcDoc(state.addon, window.location.origin)}
+        src={buildSandboxIframeUrl(state.addon)}
         className="fixed inset-0 w-full h-full border-0"
       />
     );

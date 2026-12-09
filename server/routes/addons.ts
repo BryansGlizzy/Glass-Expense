@@ -5,7 +5,8 @@ import path from 'path';
 import fs from 'fs';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import db from '../db.js';
-import { ADDON_ALLOW_SERVER_CODE, ADDON_PROXY_ENV, UPLOADS_DIR } from '../config.js';
+import { ADDON_ALLOW_SERVER_CODE, ADDON_PROXY_ENV, APP_URL, UPLOADS_DIR } from '../config.js';
+import { renderSandboxHostPage } from '../addons/sandbox.js';
 import { ValidationError } from '../security.js';
 import {
   authenticateToken, requireSession, requireJobAccess, getJobAccess,
@@ -333,6 +334,25 @@ export async function registerAddonRoutes(app: Express, io: Server) {
     if (!addon || !addon.enabled) return res.status(404).json({ error: 'Addon not found' });
     res.setHeader('Content-Type', 'application/manifest+json');
     res.json(buildManifestJson(addon, `/addons/u/${req.params.token}`, `/apps/u/${req.params.token}`));
+  });
+
+  // ── Dedicated CSP-Isolated Sandbox Bootstrap Host for v2 & Per-User Addons ─
+  // Served at `/addons/__sandbox__` (already excluded from PWA Service Worker navigateFallback)
+  // with its own strict HTTP Content-Security-Policy (SHA-256 pinned bootstrap + blob: + connect-src 'none')
+  // so it does NOT inherit the parent app's strict `script-src` and never requires weakening host CSP.
+  app.get('/addons/__sandbox__', (req, res) => {
+    const origins: string[] = [];
+    try { origins.push(new URL(APP_URL).origin); } catch { /* ignore */ }
+    const reqHost = req.get('host');
+    if (reqHost) origins.push(`${req.protocol}://${reqHost}`);
+    const bg = typeof req.query.bg === 'string' ? req.query.bg : undefined;
+    const { html, csp } = renderSandboxHostPage({ bg, hostOrigins: origins });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.removeHeader('Content-Security-Policy-Report-Only');
+    res.setHeader('Content-Security-Policy', csp);
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(html);
   });
 
   // ── Static Assets for Per-User Addons (icons/assets ONLY — never JS bundles!) ─
