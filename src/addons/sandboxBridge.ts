@@ -195,6 +195,27 @@ function unpackBlob(packed: any): File | Blob | null {
   }
 }
 
+const dataUrlCache = new Map<string, string>();
+
+async function toCachedDataUrl(url: string): Promise<string | null> {
+  if (dataUrlCache.has(url)) return dataUrlCache.get(url)!;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+    if (dataUrl) dataUrlCache.set(url, dataUrl);
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Attaches the host-side RPC listener for a mounted sandboxed addon iframe.
  * Returns a cleanup function.
@@ -283,7 +304,14 @@ export function attachSandboxHostBridge(params: {
       const assetBase = addon.scope === 'user' && addon.installToken
         ? `/addons/u/${encodeURIComponent(addon.installToken)}`
         : `/addons/${encodeURIComponent(addon.id)}`;
-      const addonIconUrl = iconRel ? `${window.location.origin}${assetBase}/${iconRel}` : undefined;
+      const fallbackHostIcon = `${window.location.origin}${sdk.host.iconUrl}`;
+      const fallbackAddonIcon = iconRel ? `${window.location.origin}${assetBase}/${iconRel}` : undefined;
+      // Inline host icon as a data: URL on the same-origin host so opaque-origin iframes
+      // never fail on stale PWA Service Worker cache headers or CORP policies.
+      const hostIconUrl = (await toCachedDataUrl(sdk.host.iconUrl)) || fallbackHostIcon;
+      const addonIconUrl = fallbackAddonIcon
+        ? ((await toCachedDataUrl(`${assetBase}/${iconRel}`)) || fallbackAddonIcon)
+        : undefined;
       iframe.contentWindow.postMessage({
         type: 'ge:bootstrap',
         code: bundleCode,
@@ -294,7 +322,7 @@ export function attachSandboxHostBridge(params: {
           user: sdk.user,
           host: {
             ...sdk.host,
-            iconUrl: `${window.location.origin}${sdk.host.iconUrl}`,
+            iconUrl: hostIconUrl,
             ...(addonIconUrl ? { addonIconUrl } : {}),
           },
         },

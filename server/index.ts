@@ -207,7 +207,13 @@ async function startServer() {
     const distDir = path.join(ROOT_DIR, 'dist');
     const indexPath = path.join(distDir, 'index.html');
     if (!fs.existsSync(indexPath)) console.warn('dist/index.html not found. Run `npm run build` first.');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        if (/\/icon-(192|512)\.png$/i.test(filePath)) {
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        }
+      },
+    }));
     app.get('/{*splat}', (req, res) => {
       if (req.path.startsWith('/apps/') && !req.path.endsWith('/manifest.webmanifest') && fs.existsSync(indexPath)) {
         const baseHtml = fs.readFileSync(indexPath, 'utf8');
