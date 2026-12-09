@@ -8,17 +8,17 @@ GlassExpense supports **Odoo-style modular addons**: vertical apps that live ins
 
 ```text
 my-addon/
-├── ge-addon.json           # Required manifest
+├── ge-addon.json           # Required manifest (set "sandbox": 2)
 ├── dist/
-│   ├── client/
-│   │   └── index.js        # Required ESM browser entry
-│   └── server/
-│       └── index.js        # Optional Express router mounted at /api/addons/<id>/*
+│   └── client/
+│       └── index.js        # Required self-contained ESM browser bundle (React bundled in)
 └── assets/
     ├── icon-192.png        # Required PNG icons for iOS & Android Home Screen install
     ├── icon-512.png
     └── icon.svg            # Optional vector icon for browser tabs / favicons
 ```
+
+> **Reference Template:** See [GE-Automotive](https://github.com/BryansGlizzy/GE-Automotive) for a complete, production-tested `sandbox: 2` addon template covering permissions, declarative proxies, E2EE attachments, host-proxied geolocation, and automated GitHub Release packaging.
 
 ### `ge-addon.json` Manifest (Sandboxed v2 — Recommended)
 ```json
@@ -71,7 +71,7 @@ my-addon/
 
 ## 2. Client Entry (`dist/client/index.js`) & Opaque-Origin Sandbox (`sandbox: 2`)
 
-Modern v2 addons run inside an **opaque-origin `<iframe sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox">`** with strict CSP (`connect-src 'none'`). Addons **never** touch GlassExpense's `localStorage`, `sessionStorage`, `master_key`, `token`, or `ai_api_key`. All SDK calls traverse a permission-enforced `postMessage` RPC bridge (with zero-copy `ArrayBuffer` transfers for photos/files).
+Modern v2 addons run inside a dedicated HTTP-served opaque-origin iframe (`GET /addons/__sandbox__`, `<iframe sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox">`) with its own strict SHA-256 `Content-Security-Policy` header (`script-src 'sha256-...' blob:; connect-src 'none'; frame-ancestors 'self'`). Addons **never** touch GlassExpense's `localStorage`, `sessionStorage`, `master_key`, `token`, or `ai_api_key`. All SDK calls traverse a permission-enforced `postMessage` RPC bridge (with zero-copy `ArrayBuffer` transfers for photos/files).
 
 Bundle React (or Preact/vanilla JS) into `dist/client/index.js` and export `mount(container, { sdk, addon, subpath })`:
 
@@ -91,7 +91,7 @@ export function mount(container, { sdk, addon, subpath }) {
 ```
 
 ### What `sdk` (`GeAddonSdk`) gives you (all E2EE-native & permission-enforced)
-- `sdk.host` — `{ name: 'GlassExpense', homeUrl: '/dashboard', iconUrl: 'https://.../icon-192.png' }` (links starting with `/` are intercepted by the sandbox bridge to navigate back cleanly).
+- `sdk.host` — `{ name: 'GlassExpense', homeUrl: '/dashboard', iconUrl, addonIconUrl }` — both `iconUrl` and `addonIconUrl` are pre-inlined as `data:` URLs by the host so they render reliably inside opaque-origin iframes even offline; links starting with `/` are intercepted by the sandbox bridge to navigate back cleanly.
 - `sdk.jobs.list()` / `sdk.jobs.get(jobId)` / `sdk.jobs.updateIntake(jobId, { vehicle, fields })` / `sdk.jobs.appendEstimateItems(jobId, items)` / `sdk.jobs.setAddonCard(jobId, card)` — `setAddonCard` writes a declarative encrypted summary card rendered natively by GlassExpense on the Job Detail page (zero untrusted JS executed on Job pages).
 - `sdk.attachments.list(jobId)` / `upload(jobId, file, opts)` / `downloadBlobUrl(jobId, att)` / `remove(jobId, attId)` — image attachments are surfaced automatically in GlassExpense's **Assets**, **Job Media**, and **Invoicing 2.0** PDF exports.
 - `sdk.records.list(scopeType, scopeId, recordType?)` / `put({ scopeType, scopeId, recordType, data })` / `remove(id)` — stores encrypted JSON in `app_records` scoped strictly to your `addonId`.
@@ -99,6 +99,7 @@ export function mount(container, { sdk, addon, subpath }) {
 - `sdk.orgs.list()` / `listMembers(orgId)` / `listAssignments(orgId, jobId?)`
 - `sdk.ai.getSettings()` / `sdk.ai.vision({ image, prompt, json })` / `sdk.ai.ocrTextLocal(file)` — `sdk.ai.vision()` runs multimodal AI through GlassExpense's host relay so sandboxed addons **never see the user's raw `ai_api_key`**; `ocrTextLocal()` runs GlassExpense's shared self-hosted `tesseract.js` worker.
 - `sdk.tax.setContribution(taxYear, { businessMiles, vehicles })` — writes a declarative encrypted tax summary read natively by Tax Center (persists even if the addon is later disabled).
+- `sdk.location.getCurrentPosition({ enableHighAccuracy?, timeout?, maximumAge? })` — runs Geolocation on the top-level host origin (gated by `geolocation` / `tax:provide_mileage`) so iOS Safari site permissions work inside the opaque-origin iframe.
 - `sdk.proxyFetch(proxyName, subpath, { method, query, body, overrideBaseUrl })` / `sdk.getProxyEnv()` — calls external APIs declared in `manifest.proxies` through GlassExpense's SSRF-guarded server proxy.
 
 ### Standard Navigation Convention: "Back to GlassExpense" Header Button
@@ -138,10 +139,10 @@ GE_LOCAL_ADDONS=/path/to/GE-Automotive
 Restart GlassExpense (`npm run dev` or `npm start`) — it automatically discovers `ge-addon.json`, serves `/apps/<id>/manifest.webmanifest`, and mounts `/addons/<id>/*` + `/api/addons/<id>/*`.
 
 ### Mode B: Prebuilt Runtime Releases (GitHub Releases — No Rebuild Needed)
-1. In your addon repo, bundle `src/` into `dist/client/index.js` (marking `react` as external/mapped to `window.__GE_ADDON_RUNTIME__.React`) and optional `dist/server/index.js`.
-2. Package a release archive:
+1. In your addon repo, bundle `src/` (including React/UI dependencies) into a self-contained ESM `dist/client/index.js` (`sandbox: 2`, zero server code).
+2. Package a release archive (tarball safety checks reject symlinks/hardlinks/devices):
    ```bash
-   tar -czf my-addon-v1.0.0.tar.gz ge-addon.json dist/ assets/
+   tar -czf my-addon-v1.0.0.tar.gz ge-addon.json dist/client/ assets/
    shasum -a 256 my-addon-v1.0.0.tar.gz
    ```
 3. Upload `my-addon-v1.0.0.tar.gz` (and optional `my-addon-v1.0.0.tar.gz.sha256`) to a **GitHub Release**.
@@ -176,6 +177,7 @@ GlassExpense handles standalone subpath PWA installation **dynamically for every
 2. **Always use `sdk.ai.ocrTextLocal(file)` instead of bundling or configuring `tesseract.js` directly:** GlassExpense self-hosts the WASM core at `/vendor/tesseract/core` and gzipped language data at `/vendor/tesseract/lang`. Resize large mobile camera captures to JPEG (≤ 1600px) before passing them to `ocrTextLocal()`, and check `sdk.ai.getSettings()?.use_on_device_ai` so local-only users never hit cloud vision endpoints.
 3. **Never create bare estimates or overwrite `job.intake` with empty objects:** Always go through `sdk.jobs.updateIntake()` and `sdk.jobs.appendEstimateItems()`, which preserve parsed notes (`resolveJobIntake`) and apply the user's Invoicing 2.0 settings (shop profile, fees, detail presets, terms).
 4. **Vault persistence across PWA hops:** GlassExpense persists the unlocked vault key across tabs and standalone addon launches for a user-configurable duration (default **24 hours**, adjustable in **Settings → User Account → Vault & Login Session Timeout**). Addons do not need to manage vault keys or re-prompt for passwords.
-5. **Geolocation & reverse geocoding:** Use `navigator.geolocation.getCurrentPosition(..., { enableHighAccuracy: false })` for fast approximate self-location, and proxy reverse geocoding through your addon's server router (`/api/addons/<id>/*`) so GlassExpense's strict `connect-src 'self'` CSP remains intact.
+5. **Geolocation & reverse geocoding:** Always call `sdk.location.getCurrentPosition({ enableHighAccuracy: false })` instead of raw `navigator.geolocation` (iOS Safari blocks `navigator.geolocation` inside opaque-origin iframes), and route reverse geocoding through declared `manifest.proxies` via `sdk.proxyFetch(...)` so GlassExpense's strict `connect-src 'none'` sandbox CSP remains intact.
+6. **Icons inside opaque-origin iframes:** Always render `sdk.host.iconUrl` and `sdk.host.addonIconUrl` (pre-inlined as `data:` URLs by the host bridge) rather than hardcoding relative `/icon-192.png` or `/addons/...` paths.
 
 See a complete minimal working example in [`docs/examples/hello-addon/`](./examples/hello-addon/).
