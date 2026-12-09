@@ -14,6 +14,8 @@ import { runLocalOcr } from '../utils/ocr';
 import { formatInvoiceNumber, formatInvoiceSequence } from '../utils/invoice';
 import BudgetTrendChart from '../components/BudgetTrendChart';
 import AddonJobPanels from '../components/AddonJobPanels';
+import AssetsWorkspace from '../components/AssetsWorkspace';
+import { listJobAttachments } from '../e2ee/attachments';
 import {
   enqueuePendingExpense,
   getPendingExpensesForJob,
@@ -199,7 +201,15 @@ export default function Job() {
   const [globalTags, setGlobalTags] = useState<Tag[]>([]);
   
   // UI states
-  const [activeTab, setActiveTab] = useState<'entries' | 'wishlist'>('entries');
+  const [activeTab, setActiveTab] = useState<'entries' | 'wishlist' | 'media'>('entries');
+  const [mediaCount, setMediaCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    listJobAttachments(id).then(list => { if (alive) setMediaCount(list.length); }).catch(() => {});
+    return () => { alive = false; };
+  }, [id]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isWishlistModalOpen, setIsWishlistModalOpen] = useState(false);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
@@ -1595,6 +1605,13 @@ export default function Job() {
               <ListTree className="w-4 h-4" />
               Wishlist <span className="bg-white/10 text-xs px-2 py-0.5 rounded-full">{wishlistItems.length}</span>
             </button>
+            <button
+              onClick={() => setActiveTab('media')}
+              className={`pb-3 px-4 text-sm font-medium transition-colors border-b-2 flex items-center gap-2 ${activeTab === 'media' ? 'border-[#7c3bed] text-white' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+            >
+              <ImageIcon className="w-4 h-4" />
+              Media <span className="bg-white/10 text-xs px-2 py-0.5 rounded-full">{mediaCount}</span>
+            </button>
           </div>
 
           <AnimatePresence mode="wait">
@@ -1746,7 +1763,7 @@ export default function Job() {
                   ))
                 )}
               </motion.div>
-            ) : (
+            ) : activeTab === 'wishlist' ? (
               <motion.div key="wishlist" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-4">
                 {wishlistItems.length === 0 ? (
                   <div className="bg-[#1c172d]/30 border border-white/5 rounded-2xl p-10 text-center">
@@ -1790,6 +1807,10 @@ export default function Job() {
                     </div>
                   ))
                 )}
+              </motion.div>
+            ) : (
+              <motion.div key="media" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                <AssetsWorkspace jobId={job.id} jobs={[job]} onCountChange={setMediaCount} />
               </motion.div>
             )}
           </AnimatePresence>

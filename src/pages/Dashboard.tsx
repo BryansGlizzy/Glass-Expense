@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Briefcase, ChevronRight, Link as LinkIcon, Archive, Trash2, Search, Filter, Calendar, LogOut, Tag as TagIcon, BarChart3, Calculator, FileText, AlertTriangle } from 'lucide-react';
+import { Plus, Briefcase, ChevronRight, Link as LinkIcon, Archive, Trash2, Search, Filter, Calendar, LogOut, Tag as TagIcon, BarChart3, Calculator, FileText, AlertTriangle, Images } from 'lucide-react';
 import { invoicesApi, type InvoiceRecord } from '../invoice/client';
 import { attentionItems, jobBadge, type BadgeTone } from '../invoice/attention';
 import { todayIso } from '../invoice/model';
@@ -12,9 +12,10 @@ import CalendarView from '../components/CalendarView';
 import ReportsWorkspace from '../components/ReportsWorkspace';
 import TaxCenter from './TaxCenter';
 import InvoiceWorkspace from '../components/invoice/InvoiceWorkspace';
+import AssetsWorkspace from '../components/AssetsWorkspace';
 
-type ViewMode = 'mine' | 'joined' | 'calendar' | 'reports' | 'invoices' | 'taxes' | 'archived';
-const VIEW_MODES: ViewMode[] = ['mine', 'joined', 'calendar', 'reports', 'invoices', 'taxes', 'archived'];
+type ViewMode = 'mine' | 'joined' | 'calendar' | 'reports' | 'invoices' | 'taxes' | 'assets' | 'archived';
+const VIEW_MODES: ViewMode[] = ['mine', 'joined', 'calendar', 'reports', 'invoices', 'taxes', 'assets', 'archived'];
 
 interface Job {
   id: string;
@@ -427,6 +428,13 @@ export default function Dashboard() {
             Taxes
           </button>
           <button
+            onClick={() => setViewMode('assets')}
+            className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 ${viewMode === 'assets' ? 'bg-[#7c3bed]/20 text-[#7c3bed]' : 'text-gray-400 hover:text-white hover:bg-white/5'}`}
+          >
+            <Images className="w-4 h-4" />
+            Assets
+          </button>
+          <button
             onClick={() => setViewMode('archived')}
             className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 ${viewMode === 'archived' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white hover:bg-white/5'}`}
           >
@@ -435,7 +443,7 @@ export default function Dashboard() {
           </button>
         </div>
         
-        {viewMode !== 'reports' && viewMode !== 'taxes' && viewMode !== 'invoices' && (
+        {viewMode !== 'reports' && viewMode !== 'taxes' && viewMode !== 'invoices' && viewMode !== 'assets' && (
           <div className="flex items-center gap-3 w-full md:w-auto">
             <div className="relative flex-1 md:w-64">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
@@ -499,6 +507,8 @@ export default function Dashboard() {
         </React.Fragment>
       ) : viewMode === 'taxes' ? (
         <TaxCenter />
+      ) : viewMode === 'assets' ? (
+        <AssetsWorkspace jobs={jobs} />
       ) : viewMode === 'calendar' ? (
         <CalendarView 
           jobs={jobs.filter(j => !j.is_archived)} 

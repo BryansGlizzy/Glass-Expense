@@ -191,6 +191,33 @@ export async function registerAddonRoutes(app: Express, io: Server) {
   });
 
   // ── Job Attachments (Encrypted Multi-Photo / File Storage) ────────────────
+  app.get('/api/v2/attachments', ...session, (req: any, res) => {
+    const appId = typeof req.query.app_id === 'string' && APP_ID_RE.test(req.query.app_id) ? req.query.app_id : null;
+    const rows = appId
+      ? db.prepare(`
+          SELECT a.id, a.job_id, a.user_id, u.username AS user_name, a.app_id, a.category, a.file_url, a.mime_enc, a.meta_enc, a.created_at
+          FROM job_attachments a
+          JOIN jobs j ON j.id = a.job_id
+          JOIN users u ON u.id = a.user_id
+          WHERE a.app_id = ?
+            AND (j.created_by = ? OR EXISTS (
+              SELECT 1 FROM job_users ju WHERE ju.job_id = j.id AND ju.user_id = ? AND COALESCE(ju.status, 'active') = 'active'
+            ))
+          ORDER BY a.created_at DESC
+        `).all(appId, req.user.id, req.user.id)
+      : db.prepare(`
+          SELECT a.id, a.job_id, a.user_id, u.username AS user_name, a.app_id, a.category, a.file_url, a.mime_enc, a.meta_enc, a.created_at
+          FROM job_attachments a
+          JOIN jobs j ON j.id = a.job_id
+          JOIN users u ON u.id = a.user_id
+          WHERE (j.created_by = ? OR EXISTS (
+            SELECT 1 FROM job_users ju WHERE ju.job_id = j.id AND ju.user_id = ? AND COALESCE(ju.status, 'active') = 'active'
+          ))
+          ORDER BY a.created_at DESC
+        `).all(req.user.id, req.user.id);
+    res.json(rows);
+  });
+
   app.get('/api/v2/jobs/:id/attachments', ...session, requireJobAccess, (req: any, res) => {
     const appId = typeof req.query.app_id === 'string' && APP_ID_RE.test(req.query.app_id) ? req.query.app_id : null;
     const rows = appId
