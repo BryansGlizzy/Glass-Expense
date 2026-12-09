@@ -20,13 +20,14 @@ my-addon/
     └── icon.svg            # Optional vector icon for browser tabs / favicons
 ```
 
-### `ge-addon.json` Manifest
+### `ge-addon.json` Manifest (Sandboxed v2 — Recommended)
 ```json
 {
   "id": "automotive",
   "name": "GE Automotive",
   "shortName": "GE Auto",
-  "version": "1.0.0",
+  "version": "0.2.0",
+  "sandbox": 2,
   "repository": "owner/my-addon",
   "description": "Mobile technician PWA for VIN/plate OCR, job photos, mileage, and fleet tracking.",
   "routePrefix": "/apps/automotive",
@@ -42,8 +43,14 @@ my-addon/
     ]
   },
   "entry": {
-    "client": "dist/client/index.js",
-    "server": "dist/server/index.js"
+    "client": "dist/client/index.js"
+  },
+  "proxies": {
+    "nhtsa": {
+      "baseUrl": "https://vpic.nhtsa.dot.gov/api",
+      "methods": ["GET"],
+      "cacheTtlSec": 86400
+    }
   },
   "permissions": [
     "jobs:read",
@@ -52,50 +59,47 @@ my-addon/
     "expenses:write",
     "invoices:draft",
     "app_records:read_write",
-    "tax:provide_mileage"
+    "tax:provide_mileage",
+    "ai:vision",
+    "camera",
+    "geolocation"
   ]
 }
 ```
 
 ---
 
-## 2. Client Entry (`dist/client/index.js`)
+## 2. Client Entry (`dist/client/index.js`) & Opaque-Origin Sandbox (`sandbox: 2`)
 
-GlassExpense loads your client entry dynamically via native browser ESM `import()`. To avoid bundling a second copy of React, GlassExpense exposes its React runtime on `window.__GE_ADDON_RUNTIME__.React`:
+Modern v2 addons run inside an **opaque-origin `<iframe sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox">`** with strict CSP (`connect-src 'none'`). Addons **never** touch GlassExpense's `localStorage`, `sessionStorage`, `master_key`, `token`, or `ai_api_key`. All SDK calls traverse a permission-enforced `postMessage` RPC bridge (with zero-copy `ArrayBuffer` transfers for photos/files).
+
+Bundle React (or Preact/vanilla JS) into `dist/client/index.js` and export `mount(container, { sdk, addon, subpath })`:
 
 ```js
-const React = window.__GE_ADDON_RUNTIME__.React;
+import React from 'react';
+import { createRoot } from 'react-dom/client';
 
-export function register(sdk, hooks) {
-  // Optional: inject a panel into GE's main Job Detail view
-  hooks.registerJobTab({
-    id: 'summary',
-    label: 'My Addon Summary',
-    render: ({ job }) => React.createElement('div', null, `Hello from addon on ${job.title}`),
-  });
-
-  // Optional: contribute annual business miles into GE's Tax Center
-  hooks.registerTaxProvider(async (taxYear, sdk) => {
-    return { businessMiles: 0 };
-  });
+export function App({ sdk, addon }) {
+  return React.createElement('div', { style: { padding: 24 } }, `Hello from ${addon.name}`);
 }
 
-export function App({ sdk, addon, subpath }) {
-  return React.createElement('div', { className: 'min-h-screen bg-[#121317] text-white p-6' },
-    React.createElement('h1', { className: 'text-2xl font-bold' }, addon.name)
-  );
+export function mount(container, { sdk, addon, subpath }) {
+  const root = createRoot(container);
+  root.render(React.createElement(App, { sdk, addon, subpath }));
+  return () => root.unmount();
 }
 ```
 
-### What `sdk` (`GeAddonSdk`) gives you (all E2EE-native)
-- `sdk.host` — `{ name: 'GlassExpense', homeUrl: '/dashboard', iconUrl: '/icon-192.png' }` (use for the standard "Back to GlassExpense" header button below).
-- `sdk.jobs.list()` / `sdk.jobs.get(jobId)` / `sdk.jobs.updateIntake(jobId, { vehicle, fields })` / `sdk.jobs.appendEstimateItems(jobId, items)` — `list()`/`get()` automatically hydrate unlocked jobs via `resolveJobIntake()` (so notes-only and partially-structured jobs still expose customer, address, vehicle, services, and symptoms), `updateIntake()` preserves existing/parsed intake fields and backfills `client_*`, and `appendEstimateItems()` uses `buildNewInvoice()` with the user's invoicing settings and deterministic estimate ID.
-- `sdk.attachments.list(jobId)` / `upload(jobId, file, opts)` / `downloadBlobUrl(jobId, att)` / `remove(jobId, attId)` — image attachments uploaded here are also automatically surfaced in GlassExpense's Invoicing 2.0 workspace so users can include them on previews, prints, and PDFs.
-- `sdk.records.list(scopeType, scopeId, recordType?)` / `put({ scopeType, scopeId, recordType, data })` / `remove(id)` — stores encrypted JSON in `app_records` under `jobKey` (`job`), `orgKey` (`org`), or `udk` (`user`).
+### What `sdk` (`GeAddonSdk`) gives you (all E2EE-native & permission-enforced)
+- `sdk.host` — `{ name: 'GlassExpense', homeUrl: '/dashboard', iconUrl: 'https://.../icon-192.png' }` (links starting with `/` are intercepted by the sandbox bridge to navigate back cleanly).
+- `sdk.jobs.list()` / `sdk.jobs.get(jobId)` / `sdk.jobs.updateIntake(jobId, { vehicle, fields })` / `sdk.jobs.appendEstimateItems(jobId, items)` / `sdk.jobs.setAddonCard(jobId, card)` — `setAddonCard` writes a declarative encrypted summary card rendered natively by GlassExpense on the Job Detail page (zero untrusted JS executed on Job pages).
+- `sdk.attachments.list(jobId)` / `upload(jobId, file, opts)` / `downloadBlobUrl(jobId, att)` / `remove(jobId, attId)` — image attachments are surfaced automatically in GlassExpense's **Assets**, **Job Media**, and **Invoicing 2.0** PDF exports.
+- `sdk.records.list(scopeType, scopeId, recordType?)` / `put({ scopeType, scopeId, recordType, data })` / `remove(id)` — stores encrypted JSON in `app_records` scoped strictly to your `addonId`.
 - `sdk.expenses.create(jobId, { amount, description, entry_type, date, receiptFile })`
 - `sdk.orgs.list()` / `listMembers(orgId)` / `listAssignments(orgId, jobId?)`
-- `sdk.ai.getSettings()` / `sdk.ai.ocrTextLocal(file)` — access the user's BYOK AI profile (including `use_on_device_ai`, which addons must respect before calling cloud AI) and GlassExpense's shared self-hosted `tesseract.js` worker (`/vendor/tesseract/core` + `/vendor/tesseract/lang`).
-- `sdk.addonFetch(subpath, { method, body })` — authenticated calls to your optional server router at `/api/addons/<id>/<subpath>`.
+- `sdk.ai.getSettings()` / `sdk.ai.vision({ image, prompt, json })` / `sdk.ai.ocrTextLocal(file)` — `sdk.ai.vision()` runs multimodal AI through GlassExpense's host relay so sandboxed addons **never see the user's raw `ai_api_key`**; `ocrTextLocal()` runs GlassExpense's shared self-hosted `tesseract.js` worker.
+- `sdk.tax.setContribution(taxYear, { businessMiles, vehicles })` — writes a declarative encrypted tax summary read natively by Tax Center (persists even if the addon is later disabled).
+- `sdk.proxyFetch(proxyName, subpath, { method, query, body, overrideBaseUrl })` / `sdk.getProxyEnv()` — calls external APIs declared in `manifest.proxies` through GlassExpense's SSRF-guarded server proxy.
 
 ### Standard Navigation Convention: "Back to GlassExpense" Header Button
 All GlassExpense addons should place a **Back to GlassExpense** button in their top-right header bar using the actual GlassExpense app icon (`sdk.host.iconUrl`, i.e. `/icon-192.png`) linking to `sdk.host.homeUrl` (`/dashboard`). This gives users a consistent, recognizable way to jump back to GlassExpense from any standalone addon PWA:
@@ -116,18 +120,11 @@ All GlassExpense addons should place a **Back to GlassExpense** button in their 
 
 ---
 
-## 3. Optional Server Entry (`dist/server/index.js`)
+## 3. Declarative Proxies vs. Legacy Server Entry
 
-Use an optional server router for external API proxies (e.g. NHTSA VIN decoder, self-hosted OpenStreetMap) so GlassExpense's strict `connect-src 'self'` CSP stays intact:
+**Prefer `manifest.proxies` (Zero Server Code):** Most addons only need outbound HTTP proxies (e.g. NHTSA VIN decoder, self-hosted OSRM/Photon). Declaring them in `ge-addon.json` requires zero Node.js server code, enforces GlassExpense's SSRF guard + `ADDON_ALLOWED_LOCAL_HOSTS`, and makes your addon installable as a **per-user sandboxed addon** (by users granted custom-addon permission in Admin Portal).
 
-```js
-export default function registerAddonRouter(router, { addonId }) {
-  router.get('/ping', (_req, res) => {
-    res.json({ ok: true, addonId });
-  });
-}
-```
-All routes under `/api/addons/<id>/*` are automatically protected by GlassExpense's JWT session authentication.
+**Legacy `dist/server/index.js` (Admin-Only Opt-In):** Arbitrary server JS is **disabled by default** (`ADDON_ALLOW_SERVER_CODE=true` required in `.env`), blocked on all per-user installs, and never receives the SQLite `db` handle.
 
 ---
 

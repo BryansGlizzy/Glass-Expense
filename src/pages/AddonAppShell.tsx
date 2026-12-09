@@ -1,32 +1,44 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
 import { ArrowLeft, Puzzle } from 'lucide-react';
-import { loadEnabledAddons, getLoadedClientAddon } from '../addons/registry';
+import { fetchAddonList, loadEnabledAddons, getLoadedClientAddon } from '../addons/registry';
 import { createAddonSdk } from '../addons/sdk';
+import { attachSandboxHostBridge, buildSandboxSrcDoc, iframeAllowAttr } from '../addons/sandboxBridge';
 import type { AddonSummary, GeAddonModule } from '../addons/types';
+import { getSession } from '../e2ee/session';
 
 /**
- * Standalone PWA host for any installed GlassExpense Addon (`/apps/:addonId/*`).
- * Renders outside GE's main desktop Layout chrome and dynamically swaps the page's
- * `<link rel="manifest">` so installing `/apps/<id>` to a mobile home screen creates
- * its own standalone app icon, splash screen, and theme color.
+ * Standalone PWA host for any installed GlassExpense Addon:
+ *   - Global addons:   `/apps/:addonId/*`
+ *   - Per-user addons: `/apps/u/:installToken/*`
+ *
+ * Security:
+ * - Modern v2 addons (`sandbox === 2`, and ALL per-user addons) run inside an opaque-origin
+ *   `<iframe sandbox="allow-scripts ...">` communicating via a permission-enforced `postMessage` RPC bridge.
+ * - Legacy admin-installed v1 addons continue rendering directly with runtime permission checks until upgraded.
  */
 export default function AddonAppShell() {
-  const { addonId = '', '*': subpath = '' } = useParams();
+  const { addonId = '', installToken = '', '*': subpath = '' } = useParams();
+  const navigate = useNavigate();
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
   const [state, setState] = useState<{
     loading: boolean;
     error: string | null;
     addon: AddonSummary | null;
     mod: GeAddonModule | null;
-  }>({ loading: true, error: null, addon: null, mod: null });
+    bundleCode: string | null;
+  }>({ loading: true, error: null, addon: null, mod: null, bundleCode: null });
 
-  // Swap Web App Manifest & theme-color to this addon's PWA manifest while mounted.
+  const lookupKey = installToken || addonId;
+
+  // Swap Web App Manifest while mounted so mobile Home Screen installs match this addon.
   useEffect(() => {
-    if (!addonId) return;
+    if (!state.addon?.manifestUrl) return;
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     const prevHref = manifestLink?.getAttribute('href') || null;
     let createdLink: HTMLLinkElement | null = null;
-    const targetHref = `/apps/${addonId}/manifest.webmanifest`;
+    const targetHref = state.addon.manifestUrl;
     if (manifestLink) {
       manifestLink.setAttribute('href', targetHref);
     } else {
@@ -39,29 +51,68 @@ export default function AddonAppShell() {
       if (manifestLink && prevHref) manifestLink.setAttribute('href', prevHref);
       if (createdLink) createdLink.remove();
     };
-  }, [addonId]);
+  }, [state.addon?.manifestUrl]);
 
   useEffect(() => {
     let active = true;
-    setState({ loading: true, error: null, addon: null, mod: null });
+    setState({ loading: true, error: null, addon: null, mod: null, bundleCode: null });
     (async () => {
       try {
-        await loadEnabledAddons();
+        const { addons } = await fetchAddonList();
         if (!active) return;
-        const loaded = getLoadedClientAddon(addonId);
-        if (!loaded) {
-          setState({ loading: false, error: `Addon "${addonId}" is not installed or is disabled.`, addon: null, mod: null });
+        const found = addons.find(a =>
+          (installToken && a.installToken === installToken) || (addonId && a.id === addonId),
+        );
+        if (!found || !found.enabled) {
+          setState({ loading: false, error: `Addon "${lookupKey}" is not installed or is disabled.`, addon: null, mod: null, bundleCode: null });
           return;
         }
-        document.title = loaded.summary.name;
-        setState({ loading: false, error: null, addon: loaded.summary, mod: loaded.module });
+        document.title = found.name;
+
+        // Sandboxed v2 addon (or any per-user addon): fetch JS bundle text via authenticated endpoint for iframe injection.
+        if (found.sandbox === 2 || found.scope === 'user') {
+          const resp = await fetch(`/api/v2/addons/${encodeURIComponent(found.id)}/client-bundle?v=${encodeURIComponent(found.version)}`, {
+            headers: { Authorization: `Bearer ${getSession().token}` },
+          });
+          if (!resp.ok) throw new Error(`Failed to load sandboxed addon bundle (${resp.status})`);
+          const bundleCode = await resp.text();
+          if (!active) return;
+          setState({ loading: false, error: null, addon: found, mod: null, bundleCode });
+          return;
+        }
+
+        // Legacy v1 admin-installed addon
+        await loadEnabledAddons();
+        if (!active) return;
+        const loaded = getLoadedClientAddon(found.id);
+        if (!loaded) {
+          setState({ loading: false, error: `Addon "${found.name}" failed to load.`, addon: null, mod: null, bundleCode: null });
+          return;
+        }
+        setState({ loading: false, error: null, addon: loaded.summary, mod: loaded.module, bundleCode: null });
       } catch (e: any) {
         if (!active) return;
-        setState({ loading: false, error: e?.message || 'Failed to load addon.', addon: null, mod: null });
+        setState({ loading: false, error: e?.message || 'Failed to load addon.', addon: null, mod: null, bundleCode: null });
       }
     })();
     return () => { active = false; };
-  }, [addonId]);
+  }, [addonId, installToken, lookupKey]);
+
+  // Attach host RPC bridge when rendering a sandboxed v2 iframe.
+  useEffect(() => {
+    const iframe = iframeRef.current;
+    if (!iframe || !state.addon || !state.bundleCode) return;
+    const sdk = createAddonSdk(state.addon.id, { permissions: state.addon.permissions, sandbox: 2 });
+    return attachSandboxHostBridge({
+      iframe,
+      addon: state.addon,
+      sdk,
+      bundleCode: state.bundleCode,
+      subpath,
+      onNavigate: (href) => navigate(href),
+      onError: (err) => setState(prev => ({ ...prev, error: err })),
+    });
+  }, [state.addon, state.bundleCode, subpath, navigate]);
 
   if (state.loading) {
     return (
@@ -72,7 +123,7 @@ export default function AddonAppShell() {
     );
   }
 
-  if (state.error || !state.mod || !state.addon) {
+  if (state.error || !state.addon) {
     return (
       <div className="min-h-screen bg-[#121317] text-white flex flex-col items-center justify-center p-6 text-center gap-4">
         <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-gray-400">
@@ -90,8 +141,23 @@ export default function AddonAppShell() {
     );
   }
 
-  const AddonRoot = state.mod.App;
-  const sdk = createAddonSdk(state.addon.id);
+  // Sandboxed v2 iframe runtime
+  if (state.bundleCode) {
+    return (
+      <iframe
+        ref={iframeRef}
+        title={state.addon.name}
+        sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
+        allow={iframeAllowAttr(state.addon.permissions)}
+        srcDoc={buildSandboxSrcDoc(state.addon, window.location.origin)}
+        className="fixed inset-0 w-full h-full border-0"
+      />
+    );
+  }
 
+  // Legacy v1 host-rendered addon
+  if (!state.mod?.App) return null;
+  const AddonRoot = state.mod.App;
+  const sdk = createAddonSdk(state.addon.id, { permissions: state.addon.permissions, sandbox: 1 });
   return <AddonRoot sdk={sdk} addon={state.addon} subpath={subpath} />;
 }

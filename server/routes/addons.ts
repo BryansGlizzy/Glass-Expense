@@ -1,24 +1,39 @@
 import type { Express } from 'express';
 import type { Server } from 'socket.io';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import db from '../db.js';
-import { UPLOADS_DIR } from '../config.js';
+import { ADDON_ALLOW_SERVER_CODE, ADDON_PROXY_ENV, UPLOADS_DIR } from '../config.js';
 import { ValidationError } from '../security.js';
 import {
   authenticateToken, requireSession, requireJobAccess, getJobAccess,
   receiptUpload, removeReceiptFile, removeTempFile, isUuid, envelope,
 } from '../middleware.js';
 import {
-  discoverAddons, getLoadedAddons, getLoadedAddon, setAddonEnabled,
+  discoverAddons, getLoadedAddon, setAddonEnabled,
   mountAddonServerDispatcher, installAddonFromArchive, uninstallRuntimeAddon,
   checkAddonUpdates, updateRuntimeAddonFromRelease,
+  listAddonsForUser, resolveAddonForUser, setUserAddonEnabled,
+  installUserAddonFromArchive, uninstallUserAddon, getAddonByInstallToken,
+  inspectAddonArchive, type LoadedAddon,
 } from '../addons/loader.js';
+import { executeAddonProxy } from '../addons/proxy.js';
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const RECORD_TYPE_RE = /^[a-z0-9][a-z0-9_.:-]{0,63}$/;
+const RECORD_TYPE_RE = /^_?[a-z0-9][a-z0-9_.:-]{0,63}$/;
 const CATEGORY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MAX_APP_RECORD_CHARS = 256 * 1024;
+
+const proxyLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 120 * Math.max(1, Number(process.env.RATE_LIMIT_MULTIPLIER) || 1),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req: any) => `addon-proxy:${req.user?.id ?? ipKeyGenerator(req.ip ?? '')}:${req.params?.addonId ?? ''}`,
+  message: { error: 'Too many addon proxy requests. Slow down.' },
+});
 
 const badRequest = (res: any, err: any) => {
   if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
@@ -43,50 +58,190 @@ function canAccessScope(scopeType: string, scopeId: string, userId: string): { o
 
 function canManageAddons(user: any): boolean {
   if (user?.isAdmin) return true;
-  // In single-user personal self-hosted instances, allow the sole account owner to manage addons.
+  // In single-user personal self-hosted instances, allow the sole account owner to manage global addons.
   const count = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as any)?.c ?? 0;
   return count <= 1;
+}
+
+function canInstallPersonalAddons(user: any): boolean {
+  if (canManageAddons(user)) return true;
+  const row = db.prepare('SELECT can_install_addons FROM users WHERE id = ?').get(user?.id) as any;
+  return Boolean(row?.can_install_addons);
+}
+
+function presentAddon(a: LoadedAddon) {
+  const isUser = a.scope === 'user' && Boolean(a.installToken);
+  const routePrefix = isUser ? `/apps/u/${a.installToken}` : a.manifest.routePrefix;
+  const manifestUrl = isUser ? `/apps/u/${a.installToken}/manifest.webmanifest` : `/apps/${a.id}/manifest.webmanifest`;
+  const clientEntryUrl = isUser
+    ? `/api/v2/addons/${encodeURIComponent(a.id)}/client-bundle`
+    : `/addons/${a.id}/${a.manifest.entry.client}`;
+  return {
+    id: a.id,
+    name: a.manifest.name,
+    shortName: a.manifest.shortName,
+    version: a.manifest.version,
+    description: a.manifest.description ?? null,
+    routePrefix,
+    sandbox: a.manifest.sandbox,
+    scope: a.scope,
+    installToken: a.installToken ?? null,
+    pwa: a.manifest.pwa ?? null,
+    permissions: a.manifest.permissions,
+    proxies: a.manifest.proxies ?? null,
+    source: a.source,
+    repository: a.sourceRepo ?? a.manifest.repository ?? null,
+    enabled: a.enabled,
+    clientEntryUrl,
+    manifestUrl,
+    hasServerApi: Boolean(a.serverRouter),
+    hasServerCode: Boolean(a.manifest.entry.server),
+    serverCodeBlocked: Boolean(a.serverCodeBlocked),
+  };
+}
+
+function buildManifestJson(addon: LoadedAddon, assetPrefix: string, routePrefix: string) {
+  const m = addon.manifest;
+  const rawIcons = m.pwa?.icons?.length ? m.pwa.icons : ['/icon-192.png', '/icon-512.png'];
+  const icons = rawIcons.map((icon) => {
+    if (typeof icon === 'string') {
+      const src = icon.startsWith('/') ? icon : `${assetPrefix}/${icon.replace(/^\/+/, '')}`;
+      const sizes = src.includes('512') ? '512x512' : '192x192';
+      return { src, sizes, type: 'image/png', purpose: 'any maskable' };
+    }
+    const src = icon.src.startsWith('/') ? icon.src : `${assetPrefix}/${icon.src.replace(/^\/+/, '')}`;
+    return { src, sizes: icon.sizes || '192x192', type: icon.type || 'image/png', purpose: icon.purpose || 'any' };
+  });
+  return {
+    id: routePrefix,
+    name: m.name,
+    short_name: m.shortName,
+    description: m.pwa?.description || m.description || `${m.name} for GlassExpense`,
+    start_url: routePrefix,
+    scope: routePrefix,
+    display: 'standalone',
+    orientation: 'portrait',
+    theme_color: m.pwa?.themeColor || '#121317',
+    background_color: m.pwa?.backgroundColor || '#121317',
+    icons,
+  };
 }
 
 export async function registerAddonRoutes(app: Express, io: Server) {
   const session = [authenticateToken, requireSession];
 
   await discoverAddons();
+
+  // ── Declarative SSRF-Guarded Addon Proxies (must register BEFORE legacy dispatcher) ──
+  const handleProxy = async (req: any, res: any) => {
+    try {
+      const addonId = String(req.params.addonId || '');
+      const proxyName = String(req.params.proxyName || '');
+      const addon = resolveAddonForUser(req.user.id, addonId);
+      if (!addon || !addon.enabled) return res.status(404).json({ error: 'Addon not found or disabled' });
+      const rule = addon.manifest.proxies?.[proxyName];
+      if (!rule) return res.status(404).json({ error: `Proxy "${proxyName}" is not declared by addon "${addon.id}"` });
+
+      const rawSub = (req.params as any).subpath;
+      const subpath = Array.isArray(rawSub) ? rawSub.join('/') : String(rawSub || '');
+      const qIdx = req.originalUrl.indexOf('?');
+      const queryString = qIdx >= 0 ? req.originalUrl.slice(qIdx + 1) : '';
+      const overrideBaseUrl = typeof req.headers['x-ge-proxy-base'] === 'string' ? req.headers['x-ge-proxy-base'] : undefined;
+
+      const out = await executeAddonProxy({
+        addonId: addon.id,
+        proxyName,
+        rule,
+        method: req.method,
+        subpath,
+        queryString,
+        body: req.method === 'POST' ? req.body : undefined,
+        overrideBaseUrl,
+      });
+      res.status(out.status);
+      res.setHeader('Content-Type', out.contentType);
+      if (out.cached) res.setHeader('X-GE-Proxy-Cache', 'HIT');
+      res.send(out.body);
+    } catch (err: any) {
+      if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
+      res.status(502).json({ error: err?.message || 'Addon proxy request failed' });
+    }
+  };
+  app.all('/api/addons/:addonId/proxy/:proxyName', ...session, proxyLimiter, handleProxy);
+  app.all('/api/addons/:addonId/proxy/:proxyName/{*subpath}', ...session, proxyLimiter, handleProxy);
+
   mountAddonServerDispatcher(app);
 
   // ── Addon Registry & Management ───────────────────────────────────────────
   app.get('/api/v2/addons', ...session, (req: any, res) => {
-    const list = getLoadedAddons().map(a => ({
-      id: a.id,
-      name: a.manifest.name,
-      shortName: a.manifest.shortName,
-      version: a.manifest.version,
-      description: a.manifest.description ?? null,
-      routePrefix: a.manifest.routePrefix,
-      pwa: a.manifest.pwa ?? null,
-      permissions: a.manifest.permissions,
-      source: a.source,
-      repository: a.sourceRepo ?? a.manifest.repository ?? null,
-      enabled: a.enabled,
-      clientEntryUrl: `/addons/${a.id}/${a.manifest.entry.client}`,
-      manifestUrl: `/apps/${a.id}/manifest.webmanifest`,
-      hasServerApi: Boolean(a.serverRouter),
-    }));
-    res.json({ addons: list, canManage: canManageAddons(req.user) });
+    const list = listAddonsForUser(req.user.id).map(presentAddon);
+    res.json({
+      addons: list,
+      canManage: canManageAddons(req.user),
+      canInstallPersonal: canInstallPersonalAddons(req.user),
+      allowServerCode: ADDON_ALLOW_SERVER_CODE,
+    });
+  });
+
+  app.get('/api/v2/addons/proxy-env', ...session, (_req: any, res) => {
+    res.json({
+      osrmConfigured: Boolean(ADDON_PROXY_ENV.OSM_OSRM_URL),
+      photonConfigured: Boolean(ADDON_PROXY_ENV.OSM_PHOTON_URL),
+      osrmUrl: ADDON_PROXY_ENV.OSM_OSRM_URL || '',
+      photonUrl: ADDON_PROXY_ENV.OSM_PHOTON_URL || '',
+      region: ADDON_PROXY_ENV.OSM_REGION || 'Virginia',
+    });
+  });
+
+  /** Authenticated client JS bundle fetch for the host shell's opaque-origin iframe sandbox. */
+  app.get('/api/v2/addons/:addonId/client-bundle', ...session, (req: any, res) => {
+    const addon = resolveAddonForUser(req.user.id, String(req.params.addonId || ''));
+    if (!addon || !addon.enabled) return res.status(404).json({ error: 'Addon not found or disabled' });
+    const abs = path.resolve(addon.dir, addon.manifest.entry.client);
+    if (!abs.startsWith(path.resolve(addon.dir) + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+      return res.status(404).json({ error: 'Addon client bundle not found' });
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.sendFile(abs);
+  });
+
+  /** Inspect an addon archive before installing so the UI can show permissions, proxies, and privilege diffs. */
+  app.post('/api/v2/addons/inspect', ...session, async (req: any, res) => {
+    if (!canInstallPersonalAddons(req.user)) return res.status(403).json({ error: 'You do not have permission to install addons' });
+    try {
+      const url = String(req.body?.url || '').trim();
+      const sha256 = typeof req.body?.sha256 === 'string' && req.body.sha256.trim() ? req.body.sha256.trim() : undefined;
+      if (!url) throw new ValidationError('Archive HTTPS URL or GitHub repo is required');
+      const existingId = typeof req.body?.existingId === 'string' ? req.body.existingId : '';
+      const existing = existingId ? resolveAddonForUser(req.user.id, existingId) : null;
+      const inspection = await inspectAddonArchive(url, sha256, existing?.manifest ?? null);
+      res.json(inspection);
+    } catch (err: any) {
+      if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to inspect addon' });
+    }
   });
 
   app.patch('/api/v2/addons/:id', ...session, async (req: any, res) => {
-    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can manage addons' });
     const enabled = Boolean(req.body?.enabled);
-    if (!setAddonEnabled(req.params.id, enabled)) return res.status(404).json({ error: 'Addon not found' });
-    await discoverAddons();
-    res.json({ success: true, id: req.params.id, enabled });
+    const globalToggle = Boolean(req.body?.global);
+    if (globalToggle) {
+      if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can toggle global addons' });
+      if (!setAddonEnabled(req.params.id, enabled)) return res.status(404).json({ error: 'Addon not found' });
+      await discoverAddons();
+      return res.json({ success: true, id: req.params.id, enabled, global: true });
+    }
+    if (!setUserAddonEnabled(req.user.id, req.params.id, enabled)) {
+      return res.status(404).json({ error: 'Addon not found' });
+    }
+    res.json({ success: true, id: req.params.id, enabled, global: false });
   });
 
   app.get('/api/v2/addons/updates', ...session, async (req: any, res) => {
-    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can check addon updates' });
+    if (!canInstallPersonalAddons(req.user)) return res.status(403).json({ error: 'You do not have permission to check addon updates' });
     try {
-      const updates = await checkAddonUpdates();
+      const updates = await checkAddonUpdates(req.user.id);
       res.json({ updates });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to check addon updates' });
@@ -94,17 +249,32 @@ export async function registerAddonRoutes(app: Express, io: Server) {
   });
 
   app.post('/api/v2/addons/:id/update', ...session, async (req: any, res) => {
-    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can update addons' });
     try {
-      const updated = await updateRuntimeAddonFromRelease(req.params.id);
+      const addon = resolveAddonForUser(req.user.id, req.params.id);
+      if (!addon) return res.status(404).json({ error: 'Addon not found' });
+      if (addon.scope === 'global' && !canManageAddons(req.user)) {
+        return res.status(403).json({ error: 'Only admins can update global addons' });
+      }
+      if (addon.scope === 'user' && !canInstallPersonalAddons(req.user)) {
+        return res.status(403).json({ error: 'You do not have permission to update addons' });
+      }
+      const approvedEscalation = Boolean(req.body?.approvedEscalation);
+      const outcome = await updateRuntimeAddonFromRelease(req.params.id, {
+        approvedEscalation,
+        userId: req.user.id,
+        scope: addon.scope,
+      });
+      if (outcome.requiresApproval) {
+        return res.status(409).json({
+          requiresApproval: true,
+          error: 'This update requests new permissions or proxies and requires explicit approval.',
+          inspection: outcome.inspection,
+        });
+      }
+      const updated = outcome.addon!;
       res.json({
         success: true,
-        addon: {
-          id: updated.id,
-          name: updated.manifest.name,
-          version: updated.manifest.version,
-          repository: updated.sourceRepo ?? updated.manifest.repository ?? null,
-        },
+        addon: presentAddon(updated),
       });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Failed to update addon' });
@@ -112,21 +282,26 @@ export async function registerAddonRoutes(app: Express, io: Server) {
   });
 
   app.post('/api/v2/addons/install', ...session, async (req: any, res) => {
-    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can install addons' });
     try {
+      const requestedScope = req.body?.scope === 'user' ? 'user' : req.body?.scope === 'global' ? 'global' : (canManageAddons(req.user) ? 'global' : 'user');
+      if (requestedScope === 'global' && !canManageAddons(req.user)) {
+        return res.status(403).json({ error: 'Only admins can install global addons' });
+      }
+      if (requestedScope === 'user' && !canInstallPersonalAddons(req.user)) {
+        return res.status(403).json({ error: 'Your account does not have permission to install custom addons. Ask an administrator.' });
+      }
+
       const url = String(req.body?.url || '').trim();
       const sha256 = typeof req.body?.sha256 === 'string' && req.body.sha256.trim() ? req.body.sha256.trim() : undefined;
-      if (!url) throw new ValidationError('Archive HTTPS URL is required');
-      const installed = await installAddonFromArchive(url, sha256);
+      if (!url) throw new ValidationError('Archive HTTPS URL or GitHub repo is required');
+
+      const installed = requestedScope === 'user'
+        ? await installUserAddonFromArchive(req.user.id, url, sha256)
+        : await installAddonFromArchive(url, sha256);
+
       res.json({
         success: true,
-        addon: {
-          id: installed.id,
-          name: installed.manifest.name,
-          version: installed.manifest.version,
-          routePrefix: installed.manifest.routePrefix,
-          enabled: installed.enabled,
-        },
+        addon: presentAddon(installed),
       });
     } catch (err: any) {
       if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
@@ -135,44 +310,48 @@ export async function registerAddonRoutes(app: Express, io: Server) {
   });
 
   app.delete('/api/v2/addons/:id', ...session, async (req: any, res) => {
-    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can uninstall addons' });
+    // Try user-scoped uninstall first (any user can uninstall their own custom addon)
+    if (uninstallUserAddon(req.user.id, req.params.id)) {
+      return res.json({ success: true, scope: 'user' });
+    }
+    if (!canManageAddons(req.user)) return res.status(403).json({ error: 'Only admins can uninstall global addons' });
     const removed = await uninstallRuntimeAddon(req.params.id);
     if (!removed) return res.status(404).json({ error: 'Runtime addon not found (local/repo addons must be removed from disk)' });
-    res.json({ success: true });
+    res.json({ success: true, scope: 'global' });
   });
 
-  // ── Per-Addon Standalone PWA Manifest (`/apps/:addonId/manifest.webmanifest`) ─
+  // ── Per-Addon Standalone PWA Manifests (Global `/apps/:id` & Per-User `/apps/u/:token`) ─
   app.get('/apps/:addonId/manifest.webmanifest', (req, res) => {
     const addon = getLoadedAddon(req.params.addonId);
     if (!addon || !addon.enabled) return res.status(404).json({ error: 'Addon not found' });
-    const m = addon.manifest;
-    const rawIcons = m.pwa?.icons?.length ? m.pwa.icons : ['/icon-192.png', '/icon-512.png'];
-    const icons = rawIcons.map((icon) => {
-      if (typeof icon === 'string') {
-        const src = icon.startsWith('/') ? icon : `/addons/${addon.id}/${icon.replace(/^\/+/, '')}`;
-        const sizes = src.includes('512') ? '512x512' : '192x192';
-        return { src, sizes, type: 'image/png', purpose: 'any maskable' };
-      }
-      const src = icon.src.startsWith('/') ? icon.src : `/addons/${addon.id}/${icon.src.replace(/^\/+/, '')}`;
-      return { src, sizes: icon.sizes || '192x192', type: icon.type || 'image/png', purpose: icon.purpose || 'any' };
-    });
     res.setHeader('Content-Type', 'application/manifest+json');
-    res.json({
-      id: m.routePrefix,
-      name: m.name,
-      short_name: m.shortName,
-      description: m.pwa?.description || m.description || `${m.name} for GlassExpense`,
-      start_url: m.routePrefix,
-      scope: m.routePrefix,
-      display: 'standalone',
-      orientation: 'portrait',
-      theme_color: m.pwa?.themeColor || '#121317',
-      background_color: m.pwa?.backgroundColor || '#121317',
-      icons,
-    });
+    res.json(buildManifestJson(addon, `/addons/${addon.id}`, addon.manifest.routePrefix));
   });
 
-  // ── Sandboxed Static Serving for Addon Client Bundles & Assets ────────────
+  app.get('/apps/u/:token/manifest.webmanifest', (req, res) => {
+    const addon = getAddonByInstallToken(String(req.params.token || ''));
+    if (!addon || !addon.enabled) return res.status(404).json({ error: 'Addon not found' });
+    res.setHeader('Content-Type', 'application/manifest+json');
+    res.json(buildManifestJson(addon, `/addons/u/${req.params.token}`, `/apps/u/${req.params.token}`));
+  });
+
+  // ── Static Assets for Per-User Addons (icons/assets ONLY — never JS bundles!) ─
+  app.get('/addons/u/:token/{*filepath}', (req, res) => {
+    const addon = getAddonByInstallToken(String(req.params.token || ''));
+    if (!addon || !addon.enabled) return res.status(404).send('Addon not found');
+    const rawFp = (req.params as any).filepath;
+    const rel = (Array.isArray(rawFp) ? rawFp.join('/') : String(rawFp || '')).replace(/^\/+/, '');
+    if (!rel || rel.includes('..') || !rel.startsWith('assets/') || path.basename(rel).startsWith('.')) {
+      return res.status(403).send('Forbidden');
+    }
+    const abs = path.resolve(addon.dir, rel);
+    if (!abs.startsWith(path.resolve(addon.dir) + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+      return res.status(404).send('Not found');
+    }
+    res.sendFile(abs);
+  });
+
+  // ── Static Serving for Global Addon Client Bundles & Assets ────────────────
   app.get('/addons/:addonId/{*filepath}', (req, res) => {
     const addon = getLoadedAddon(String(req.params.addonId || ''));
     if (!addon || !addon.enabled) return res.status(404).send('Addon not found');
@@ -298,25 +477,35 @@ export async function registerAddonRoutes(app: Express, io: Server) {
       ? req.query.record_type.trim()
       : null;
 
-    if (!APP_ID_RE.test(appId)) return res.status(400).json({ error: 'Valid app_id is required' });
+    if (appId !== '*' && !APP_ID_RE.test(appId)) return res.status(400).json({ error: 'Valid app_id is required' });
     if (!['job', 'org', 'user'].includes(scopeType)) return res.status(400).json({ error: 'scope_type must be job, org, or user' });
     if (!scopeId) return res.status(400).json({ error: 'scope_id is required' });
     if (recordType && !RECORD_TYPE_RE.test(recordType)) return res.status(400).json({ error: 'Invalid record_type' });
+    // Wildcard app_id is only allowed for standardized GlassExpense host records (_job_card, _tax_contribution)
+    if (appId === '*' && recordType !== '_job_card' && recordType !== '_tax_contribution') {
+      return res.status(400).json({ error: 'Wildcard app_id only allowed for _job_card or _tax_contribution' });
+    }
 
     const access = canAccessScope(scopeType, scopeId, req.user.id);
     if (!access.ok) return res.status(403).json({ error: 'Access denied for this scope' });
 
-    const rows = recordType
+    const rows = appId === '*'
       ? db.prepare(`
           SELECT id, app_id, record_type, scope_type, scope_id, user_id, enc, created_at, updated_at
-          FROM app_records WHERE app_id = ? AND scope_type = ? AND scope_id = ? AND record_type = ?
+          FROM app_records WHERE scope_type = ? AND scope_id = ? AND record_type = ?
           ORDER BY updated_at DESC
-        `).all(appId, scopeType, scopeId, recordType)
-      : db.prepare(`
-          SELECT id, app_id, record_type, scope_type, scope_id, user_id, enc, created_at, updated_at
-          FROM app_records WHERE app_id = ? AND scope_type = ? AND scope_id = ?
-          ORDER BY updated_at DESC
-        `).all(appId, scopeType, scopeId);
+        `).all(scopeType, scopeId, recordType)
+      : recordType
+        ? db.prepare(`
+            SELECT id, app_id, record_type, scope_type, scope_id, user_id, enc, created_at, updated_at
+            FROM app_records WHERE app_id = ? AND scope_type = ? AND scope_id = ? AND record_type = ?
+            ORDER BY updated_at DESC
+          `).all(appId, scopeType, scopeId, recordType)
+        : db.prepare(`
+            SELECT id, app_id, record_type, scope_type, scope_id, user_id, enc, created_at, updated_at
+            FROM app_records WHERE app_id = ? AND scope_type = ? AND scope_id = ?
+            ORDER BY updated_at DESC
+          `).all(appId, scopeType, scopeId);
     res.json(rows);
   });
 

@@ -23,6 +23,7 @@ export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT_DIR,
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const UPDATES_DIR = path.join(DATA_DIR, 'updates');
 export const ADDONS_DIR = path.join(DATA_DIR, 'addons');
+export const USER_ADDONS_DIR = path.join(DATA_DIR, 'user-addons');
 export const LOCAL_ADDON_PATHS = (process.env.GE_LOCAL_ADDONS || '')
   .split(',')
   .map(s => s.trim())
@@ -30,7 +31,7 @@ export const LOCAL_ADDON_PATHS = (process.env.GE_LOCAL_ADDONS || '')
   .map(p => path.resolve(p));
 export const DB_PATH = path.join(DATA_DIR, process.env.DB_NAME || 'data.db');
 
-for (const dir of [DATA_DIR, UPLOADS_DIR, UPDATES_DIR, ADDONS_DIR]) {
+for (const dir of [DATA_DIR, UPLOADS_DIR, UPDATES_DIR, ADDONS_DIR, USER_ADDONS_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
@@ -100,6 +101,30 @@ export const ALLOW_PRIVATE_AI_URLS = process.env.ALLOW_PRIVATE_AI_URLS === 'true
 // Specific AI endpoints (host or host:port, comma separated, e.g. "192.168.1.50:8000,localhost:11434") that MAY use plain http and
 // private addresses. Prefer this over ALLOW_PRIVATE_AI_URLS, which opens every private address to every user. Default: none.
 export const AI_ALLOWED_HOSTS: string[] = (process.env.AI_ALLOWED_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean);
+
+// ── Addon Sandbox & Declarative Proxy Security ──────────────────────────────
+// Legacy Node.js `entry.server` addons are Admin-only and disabled by default unless explicitly opted in.
+// Modern sandboxed addons (sandbox: 2) use declarative `proxies` in ge-addon.json with zero server code.
+export const ADDON_ALLOW_SERVER_CODE = process.env.ADDON_ALLOW_SERVER_CODE === 'true';
+
+const hostOf = (raw?: string): string | null => {
+  if (!raw?.trim()) return null;
+  try { return new URL(raw.trim()).host.toLowerCase(); } catch { return null; }
+};
+
+// Local/LAN hosts that declarative addon proxies are allowed to reach (comma-separated host or host:port).
+// Automatically includes admin-configured OSM_OSRM_URL and OSM_PHOTON_URL hosts from .env.
+export const ADDON_ALLOWED_LOCAL_HOSTS: string[] = Array.from(new Set([
+  ...(process.env.ADDON_ALLOWED_LOCAL_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
+  ...[hostOf(process.env.OSM_OSRM_URL), hostOf(process.env.OSM_PHOTON_URL)].filter((h): h is string => Boolean(h)),
+]));
+
+// Safe allowlist of operator .env variables that declarative proxies may reference (never secrets!).
+export const ADDON_PROXY_ENV: Record<string, string> = {
+  OSM_OSRM_URL: (process.env.OSM_OSRM_URL || '').trim().replace(/\/+$/, ''),
+  OSM_PHOTON_URL: (process.env.OSM_PHOTON_URL || '').trim().replace(/\/+$/, ''),
+  OSM_REGION: (process.env.OSM_REGION || 'Virginia').trim(),
+};
 // Longest a single AI research/draft call may run, in milliseconds (the website's old Hermes step used up to 10 minutes).
 export const AI_RESEARCH_TIMEOUT_MS = Math.min(900_000, Math.max(10_000, Number(process.env.AI_RESEARCH_TIMEOUT_MS) || 600_000));
 // Daily cap on invoice e-mails per user (docs/DOCUMENTATION.md §13.10). There are no tier-based limits yet (decision D14).

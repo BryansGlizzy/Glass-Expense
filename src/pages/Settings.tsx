@@ -9,6 +9,7 @@ import InvoiceSettings from '../components/settings/InvoiceSettings';
 import AiProfilesSettings from '../components/settings/AiProfilesSettings';
 import OrganizationSettings from '../components/settings/OrganizationSettings';
 import AddonsSettings from '../components/settings/AddonsSettings';
+import ServerUpdateCard from '../components/ServerUpdateCard';
 import { Link, useSearchParams, useLocation } from 'react-router';
 import {
   Key,
@@ -1023,6 +1024,8 @@ export default function Settings() {
                   </form>
                 </div>
               </div>
+
+              {user?.isAdmin && <ServerUpdateCard />}
             </div>
           )}
 

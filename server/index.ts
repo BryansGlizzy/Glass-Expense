@@ -1,5 +1,11 @@
 import { IS_DEV, IS_SAAS, ROOT_DIR, UPDATES_DIR, DB_PATH, APP_URL, PORT, HOST, TRUST_PROXY, ALLOWED_ORIGINS, CSP_REPORT_ONLY } from './config.js';
+import { execFileSync } from 'child_process';
 import express from 'express';
+
+let SERVER_COMMIT: string | null = null;
+try {
+  SERVER_COMMIT = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT_DIR, timeout: 2000 }).toString('utf8').trim() || null;
+} catch { /* non-git runtime */ }
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
@@ -51,7 +57,7 @@ app.use(helmet({
       imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'", 'blob:', 'data:', wsOrigin],
       objectSrc: ["'none'"],
-      frameSrc: ["'none'"],
+      frameSrc: ["'self'", 'blob:'],
       baseUri: ["'self'"],
       formAction: ["'self'"],
       frameAncestors: ["'none'"],
@@ -89,7 +95,7 @@ app.get('/api/info', (req, res) => {
     limits.joined = get('max_joined_jobs_free', 4);
     limits.archived = get('max_archived_jobs_free', 6);
   } catch { /* table may not exist yet */ }
-  res.json({ isSaaS: IS_SAAS, isUnlocked: !IS_SAAS ? isInstanceUnlocked() : false, version: '2.0.0', e2ee: 2, limits, agent_access_available: serverCryptoAvailable() });
+  res.json({ isSaaS: IS_SAAS, isUnlocked: !IS_SAAS ? isInstanceUnlocked() : false, version: '2.0.0', commit: SERVER_COMMIT, e2ee: 2, limits, agent_access_available: serverCryptoAvailable() });
 });
 
 // Self-Hosted Over-The-Air (OTA) App Update Check

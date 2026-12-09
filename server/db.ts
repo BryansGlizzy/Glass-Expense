@@ -869,11 +869,29 @@ db.exec(`
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS user_addons (
+    user_id TEXT NOT NULL,
+    addon_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'global', -- 'global' (admin-installed) | 'user' (per-user custom sandboxed install)
+    install_token TEXT UNIQUE,            -- unguessable token for standalone /apps/u/:token PWA manifest/HTML
+    enabled INTEGER NOT NULL DEFAULT 1,
+    source_repo TEXT,
+    manifest_json TEXT,
+    approved_permissions_json TEXT,
+    dir_path TEXT,
+    installed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, addon_id),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments (job_id);
   CREATE INDEX IF NOT EXISTS idx_app_records_lookup ON app_records (app_id, scope_type, scope_id, record_type);
+  CREATE INDEX IF NOT EXISTS idx_user_addons_token ON user_addons (install_token);
 `);
 
 try { db.exec('ALTER TABLE installed_addons ADD COLUMN source_repo TEXT'); } catch { /* already exists */ }
+try { db.exec('ALTER TABLE users ADD COLUMN can_install_addons INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
 
 // Accounts registered before this release are on kdf_version 1; everything created from now on is v2.
 db.exec("UPDATE users SET kdf_version = 1 WHERE kdf_version IS NULL");

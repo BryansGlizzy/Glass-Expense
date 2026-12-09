@@ -6,8 +6,9 @@ import { promisify } from 'util';
 import { pathToFileURL } from 'url';
 import express, { type Express, type Router } from 'express';
 import db from '../db.js';
-import { ADDONS_DIR, LOCAL_ADDON_PATHS, ROOT_DIR } from '../config.js';
+import { ADDON_ALLOW_SERVER_CODE, ADDONS_DIR, LOCAL_ADDON_PATHS, ROOT_DIR, USER_ADDONS_DIR } from '../config.js';
 import { authenticateToken, requireSession } from '../middleware.js';
+import { validateProxyRules, type AddonProxyRule } from './proxy.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,26 +28,35 @@ export interface AddonManifest {
   repository?: string;
   minGeVersion?: string;
   routePrefix: string;
+  /** 2 = strict opaque-origin iframe sandbox (required for all per-user installs); 1 = legacy admin-only module. */
+  sandbox: 1 | 2;
   pwa?: AddonPwaConfig;
   entry: {
     client: string;
     server?: string;
   };
+  /** Declarative outbound HTTP proxies enforced through GlassExpense's SSRF guard (replaces server/index.js). */
+  proxies?: Record<string, AddonProxyRule>;
   permissions: string[];
 }
 
 export interface LoadedAddon {
   id: string;
   dir: string;
-  source: 'runtime' | 'repo' | 'local';
+  source: 'runtime' | 'repo' | 'local' | 'user';
+  scope: 'global' | 'user';
+  ownerUserId?: string;
+  installToken?: string | null;
   sourceRepo: string | null;
   enabled: boolean;
   manifest: AddonManifest;
   serverRouter?: Router;
+  serverCodeBlocked?: boolean;
 }
 
 export interface AddonUpdateStatus {
   id: string;
+  scope: 'global' | 'user';
   repository: string | null;
   currentVersion: string;
   latestVersion: string | null;
@@ -59,8 +69,25 @@ export interface AddonUpdateStatus {
   error?: string;
 }
 
+export interface ManifestSecurityDiff {
+  addedPermissions: string[];
+  addedProxies: string[];
+  addedServerCode: boolean;
+  escalated: boolean;
+}
+
+export interface InspectedAddonArchive {
+  manifest: AddonManifest;
+  downloadUrl: string;
+  sha256: string;
+  inferredRepo: string | null;
+  hasServerCode: boolean;
+  securityDiff: ManifestSecurityDiff | null;
+}
+
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const REPO_RE = /^([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)$/;
+const TOKEN_RE = /^[a-f0-9]{24,64}$/i;
 const loadedAddons = new Map<string, LoadedAddon>();
 
 /** Normalizes `owner/repo`, `github:owner/repo`, or any `https://github.com/owner/repo/...` URL to `owner/repo`. */
@@ -87,6 +114,24 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+/** Computes privilege escalations between an existing manifest and a candidate update manifest. */
+export function diffManifestSecurity(prev: AddonManifest | null | undefined, next: AddonManifest): ManifestSecurityDiff {
+  const prevPerms = new Set(prev?.permissions ?? []);
+  const addedPermissions = next.permissions.filter(p => !prevPerms.has(p));
+
+  const prevProxies = prev?.proxies ?? {};
+  const addedProxies: string[] = [];
+  for (const [k, rule] of Object.entries(next.proxies ?? {})) {
+    const old = prevProxies[k];
+    if (!old || old.baseUrl !== rule.baseUrl || old.fallbackUrl !== rule.fallbackUrl || old.baseUrlEnv !== rule.baseUrlEnv) {
+      addedProxies.push(k);
+    }
+  }
+  const addedServerCode = Boolean(next.entry.server) && !prev?.entry?.server;
+  const escalated = addedPermissions.length > 0 || addedProxies.length > 0 || addedServerCode;
+  return { addedPermissions, addedProxies, addedServerCode, escalated };
+}
+
 export function validateManifest(raw: any): AddonManifest {
   if (!raw || typeof raw !== 'object') throw new Error('ge-addon.json must be a JSON object');
   const id = String(raw.id || '').trim();
@@ -109,6 +154,8 @@ export function validateManifest(raw: any): AddonManifest {
   const permissions = Array.isArray(raw.permissions)
     ? raw.permissions.filter((p: any) => typeof p === 'string').slice(0, 50)
     : [];
+  const proxies = validateProxyRules(raw.proxies);
+  const sandbox: 1 | 2 = raw.sandbox === 2 || (!serverEntry && raw.sandbox !== 1 && Boolean(proxies)) ? 2 : 1;
 
   const repository = parseGitHubRepo(typeof raw.repository === 'string' ? raw.repository : raw.repository?.url) ?? undefined;
 
@@ -121,10 +168,46 @@ export function validateManifest(raw: any): AddonManifest {
     ...(repository ? { repository } : {}),
     minGeVersion: typeof raw.minGeVersion === 'string' ? raw.minGeVersion.slice(0, 32) : undefined,
     routePrefix,
+    sandbox,
     pwa: raw.pwa && typeof raw.pwa === 'object' ? raw.pwa : undefined,
     entry: { client: clientEntry, ...(serverEntry ? { server: serverEntry } : {}) },
+    ...(proxies ? { proxies } : {}),
     permissions,
   };
+}
+
+/**
+ * Inspects a `.tar.gz` archive with `tar -tvzf` and rejects path traversal, absolute paths,
+ * symlinks (`l`), hardlinks (`h`), device nodes (`c`/`b`), and FIFOs (`p`).
+ */
+export async function assertSafeTarArchive(archivePath: string): Promise<void> {
+  const { stdout } = await execFileAsync('tar', ['-tvzf', archivePath]);
+  for (const rawLine of stdout.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const typeChar = line[0];
+    if (typeChar !== '-' && typeChar !== 'd') {
+      throw new Error(`Unsafe archive entry type "${typeChar}" (symlinks/links/special files are forbidden): ${line}`);
+    }
+    if (line.includes(' -> ') || line.includes(' link to ')) {
+      throw new Error(`Links inside addon archives are forbidden: ${line}`);
+    }
+    // Extract path field (after the 5th/6th whitespace column depending on BSD vs GNU tar)
+    const parts = line.split(/\s+/);
+    const entryPath = parts.slice(5).join(' ').replace(/^\.\//, '');
+    // Also check raw `-tzf` exact paths below for spaces/edge cases
+    if (entryPath.startsWith('/') || entryPath.split('/').includes('..')) {
+      throw new Error(`Unsafe path in archive: ${entryPath}`);
+    }
+  }
+  const { stdout: listing } = await execFileAsync('tar', ['-tzf', archivePath]);
+  for (const line of listing.split('\n')) {
+    const entry = line.trim();
+    if (!entry) continue;
+    if (entry.startsWith('/') || entry.split('/').includes('..')) {
+      throw new Error(`Unsafe path in archive: ${entry}`);
+    }
+  }
 }
 
 function scanDirectoryForAddons(baseDir: string, source: 'runtime' | 'repo'): Array<{ dir: string; source: 'runtime' | 'repo' }> {
@@ -179,19 +262,26 @@ export async function discoverAddons(): Promise<LoadedAddon[]> {
       `).run(manifest.id, manifest.name, manifest.version, c.source, sourceRepo, enabled ? 1 : 0, JSON.stringify(manifest));
 
       let serverRouter: Router | undefined;
+      let serverCodeBlocked = false;
       if (enabled && manifest.entry.server) {
-        const serverEntryAbs = path.resolve(c.dir, manifest.entry.server);
-        if (serverEntryAbs.startsWith(path.resolve(c.dir) + path.sep) && fs.existsSync(serverEntryAbs)) {
-          try {
-            const mod = await import(`${pathToFileURL(serverEntryAbs).href}?v=${Date.now()}`);
-            const factory = mod.default || mod.createAddonRouter || mod.registerAddonRouter;
-            if (typeof factory === 'function') {
-              const r = express.Router();
-              await factory(r, { db, addonId: manifest.id, addonDir: c.dir });
-              serverRouter = r;
+        if (!ADDON_ALLOW_SERVER_CODE) {
+          serverCodeBlocked = true;
+          console.warn(`[addons] Blocked legacy server entry for "${manifest.id}" (set ADDON_ALLOW_SERVER_CODE=true to allow admin server addons, or migrate to declarative proxies).`);
+        } else {
+          const serverEntryAbs = path.resolve(c.dir, manifest.entry.server);
+          if (serverEntryAbs.startsWith(path.resolve(c.dir) + path.sep) && fs.existsSync(serverEntryAbs)) {
+            try {
+              const mod = await import(`${pathToFileURL(serverEntryAbs).href}?v=${Date.now()}`);
+              const factory = mod.default || mod.createAddonRouter || mod.registerAddonRouter;
+              if (typeof factory === 'function') {
+                const r = express.Router();
+                // Security: NEVER pass raw `db` handle to addon server code.
+                await factory(r, { addonId: manifest.id, addonDir: c.dir });
+                serverRouter = r;
+              }
+            } catch (err) {
+              console.error(`[addons] Failed to load server entry for "${manifest.id}":`, err);
             }
-          } catch (err) {
-            console.error(`[addons] Failed to load server entry for "${manifest.id}":`, err);
           }
         }
       }
@@ -200,10 +290,12 @@ export async function discoverAddons(): Promise<LoadedAddon[]> {
         id: manifest.id,
         dir: c.dir,
         source: c.source,
+        scope: 'global',
         sourceRepo,
         enabled,
         manifest,
         serverRouter,
+        serverCodeBlocked,
       });
     } catch (err) {
       console.error(`[addons] Skipping invalid addon in ${c.dir}:`, err);
@@ -225,15 +317,99 @@ export function setAddonEnabled(id: string, enabled: boolean): boolean {
   return true;
 }
 
+/** Loads a user-scoped custom addon row into a LoadedAddon descriptor. */
+function rowToUserAddon(row: any): LoadedAddon | null {
+  if (!row || !row.dir_path || !row.manifest_json) return null;
+  try {
+    const manifest = validateManifest(JSON.parse(row.manifest_json));
+    if (manifest.entry.server) return null; // Per-user addons may never execute server code
+    manifest.sandbox = 2;
+    const token = typeof row.install_token === 'string' ? row.install_token : null;
+    if (token) manifest.routePrefix = `/apps/u/${token}`;
+    return {
+      id: manifest.id,
+      dir: row.dir_path,
+      source: 'user',
+      scope: 'user',
+      ownerUserId: row.user_id,
+      installToken: token,
+      sourceRepo: row.source_repo ?? manifest.repository ?? null,
+      enabled: Boolean(row.enabled),
+      manifest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Lists all addons visible to `userId`: global admin-installed addons (with per-user enabled state) + this user's own installs. */
+export function listAddonsForUser(userId: string): LoadedAddon[] {
+  const userRows = db.prepare('SELECT * FROM user_addons WHERE user_id = ?').all(userId) as any[];
+  const userRowById = new Map<string, any>(userRows.map(r => [r.addon_id, r]));
+  const result: LoadedAddon[] = [];
+  const seen = new Set<string>();
+
+  for (const g of loadedAddons.values()) {
+    // Global admin-disabled addons stay unavailable to users
+    const override = userRowById.get(g.id);
+    const effectiveEnabled = g.enabled && (override ? Boolean(override.enabled) : true);
+    result.push({ ...g, enabled: effectiveEnabled });
+    seen.add(g.id);
+  }
+
+  for (const row of userRows) {
+    if (row.scope !== 'user' || seen.has(row.addon_id)) continue;
+    const ua = rowToUserAddon(row);
+    if (ua && fs.existsSync(ua.dir)) {
+      result.push(ua);
+      seen.add(ua.id);
+    }
+  }
+  return result;
+}
+
+/** Resolves an addon for `userId` by either its `addonId` or its per-user `installToken`. */
+export function resolveAddonForUser(userId: string, idOrToken: string): LoadedAddon | null {
+  const list = listAddonsForUser(userId);
+  return list.find(a => a.id === idOrToken || (a.installToken && a.installToken === idOrToken)) ?? null;
+}
+
+/** Resolves a per-user addon by its unguessable standalone PWA `installToken` (for manifest/HTML head rewriting). */
+export function getAddonByInstallToken(token: string): LoadedAddon | null {
+  if (!TOKEN_RE.test(token)) return null;
+  const row = db.prepare("SELECT * FROM user_addons WHERE install_token = ? AND scope = 'user' AND enabled = 1").get(token) as any;
+  if (!row) return null;
+  const ua = rowToUserAddon(row);
+  return ua && fs.existsSync(ua.dir) ? ua : null;
+}
+
+export function setUserAddonEnabled(userId: string, addonId: string, enabled: boolean): boolean {
+  const existing = db.prepare('SELECT * FROM user_addons WHERE user_id = ? AND addon_id = ?').get(userId, addonId) as any;
+  if (existing) {
+    db.prepare('UPDATE user_addons SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND addon_id = ?')
+      .run(enabled ? 1 : 0, userId, addonId);
+    return true;
+  }
+  const globalAddon = loadedAddons.get(addonId);
+  if (!globalAddon) return false;
+  db.prepare(`
+    INSERT INTO user_addons (user_id, addon_id, scope, enabled, updated_at)
+    VALUES (?, ?, 'global', ?, CURRENT_TIMESTAMP)
+  `).run(userId, addonId, enabled ? 1 : 0);
+  return true;
+}
+
 /**
  * Mounts a single dynamic dispatcher at `/api/addons/:addonId` so newly installed or enabled runtime
- * addons immediately work without restarting Express.
+ * addons immediately work without restarting Express. Declarative proxies are handled before this.
  */
 export function mountAddonServerDispatcher(app: Express) {
   app.use('/api/addons/:addonId', authenticateToken, requireSession, (req: any, res, next) => {
+    // Let declarative `/proxy/*` routes registered on the app handle proxy calls
+    if (req.path.startsWith('/proxy/')) return next();
     const addon = loadedAddons.get(req.params.addonId);
     if (!addon || !addon.enabled || !addon.serverRouter) {
-      return res.status(404).json({ error: 'Addon API not available' });
+      return res.status(404).json({ error: 'Addon server API not available' });
     }
     return addon.serverRouter(req, res, next);
   });
@@ -290,19 +466,19 @@ async function fetchLatestGitHubRelease(repo: string): Promise<{
   };
 }
 
-/**
- * Resolves a direct HTTPS `.tar.gz` URL OR a GitHub repo (`owner/repo` / `https://github.com/owner/repo`)
- * and installs the prebuilt addon archive into `DATA_DIR/addons/<id>/`.
- */
-export async function installAddonFromArchive(
-  sourceUrl: string,
-  expectedSha256?: string,
-): Promise<LoadedAddon> {
+/** Downloads, verifies, and extracts an archive into a temp dir. Caller must clean up `tmpDir`. */
+async function downloadAndExtractArchive(sourceUrl: string, expectedSha256?: string): Promise<{
+  tmpDir: string;
+  addonRoot: string;
+  manifest: AddonManifest;
+  sha256: string;
+  downloadUrl: string;
+  inferredRepo: string | null;
+}> {
   let trimmed = sourceUrl.trim();
   let shaToVerify = expectedSha256?.trim() || undefined;
-  let inferredRepo = parseGitHubRepo(trimmed);
+  const inferredRepo = parseGitHubRepo(trimmed);
 
-  // If the user passed a GitHub repo shorthand or repo URL (not a direct .tar.gz download), resolve its latest release.
   const isDirectArchive = /^https:\/\/.+\.(tar\.gz|tgz)(\?.*)?$/i.test(trimmed) || trimmed.includes('/releases/download/');
   if (!isDirectArchive && inferredRepo) {
     const latest = await fetchLatestGitHubRelease(inferredRepo);
@@ -329,27 +505,15 @@ export async function installAddonFromArchive(
     if (buf.length === 0 || buf.length > 50 * 1024 * 1024) {
       throw new Error('Addon archive is empty or exceeds 50 MB limit');
     }
-    if (shaToVerify) {
-      const actual = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
-      if (actual !== shaToVerify.toLowerCase()) {
-        throw new Error(`SHA-256 mismatch (expected ${shaToVerify}, got ${actual})`);
-      }
+    const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+    if (shaToVerify && actualSha !== shaToVerify.toLowerCase()) {
+      throw new Error(`SHA-256 mismatch (expected ${shaToVerify}, got ${actualSha})`);
     }
     fs.writeFileSync(archivePath, buf);
 
-    // Check archive entries for path traversal before extracting
-    const { stdout: listing } = await execFileAsync('tar', ['-tzf', archivePath]);
-    for (const line of listing.split('\n')) {
-      const entry = line.trim();
-      if (!entry) continue;
-      if (entry.startsWith('/') || entry.split('/').includes('..')) {
-        throw new Error(`Unsafe path in archive: ${entry}`);
-      }
-    }
-
+    await assertSafeTarArchive(archivePath);
     await execFileAsync('tar', ['-xzf', archivePath, '-C', extractDir]);
 
-    // Support both flat archives (ge-addon.json at root) and single-folder GitHub release tarballs
     let addonRoot = extractDir;
     if (!fs.existsSync(path.join(addonRoot, 'ge-addon.json'))) {
       const children = fs.readdirSync(extractDir, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'));
@@ -361,6 +525,46 @@ export async function installAddonFromArchive(
     }
 
     const manifest = validateManifest(JSON.parse(fs.readFileSync(path.join(addonRoot, 'ge-addon.json'), 'utf8')));
+    return { tmpDir, addonRoot, manifest, sha256: actualSha, downloadUrl: trimmed, inferredRepo };
+  } catch (err) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/** Downloads and validates an archive without installing so the UI can review permissions & proxy domains first. */
+export async function inspectAddonArchive(
+  sourceUrl: string,
+  expectedSha256?: string,
+  existingManifest?: AddonManifest | null,
+): Promise<InspectedAddonArchive> {
+  const { tmpDir, manifest, sha256, downloadUrl, inferredRepo } = await downloadAndExtractArchive(sourceUrl, expectedSha256);
+  try {
+    return {
+      manifest,
+      downloadUrl,
+      sha256,
+      inferredRepo,
+      hasServerCode: Boolean(manifest.entry.server),
+      securityDiff: existingManifest ? diffManifestSecurity(existingManifest, manifest) : null,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Admin-only global install into `DATA_DIR/addons/<id>/`.
+ */
+export async function installAddonFromArchive(
+  sourceUrl: string,
+  expectedSha256?: string,
+): Promise<LoadedAddon> {
+  const { tmpDir, addonRoot, manifest, inferredRepo } = await downloadAndExtractArchive(sourceUrl, expectedSha256);
+  try {
+    if (manifest.entry.server && !ADDON_ALLOW_SERVER_CODE) {
+      throw new Error('This addon includes arbitrary Node.js server code (entry.server), which is disabled by default. Set ADDON_ALLOW_SERVER_CODE=true in .env or use a sandboxed v2 addon with declarative proxies.');
+    }
     const destDir = path.join(ADDONS_DIR, manifest.id);
     fs.rmSync(destDir, { recursive: true, force: true });
     fs.cpSync(addonRoot, destDir, { recursive: true });
@@ -383,13 +587,65 @@ export async function installAddonFromArchive(
   }
 }
 
-export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
+/**
+ * Per-user sandboxed install into `DATA_DIR/user-addons/<userId>/<id>/`.
+ * Strictly rejects `entry.server` and enforces `sandbox: 2`.
+ */
+export async function installUserAddonFromArchive(
+  userId: string,
+  sourceUrl: string,
+  expectedSha256?: string,
+): Promise<LoadedAddon> {
+  const { tmpDir, addonRoot, manifest, inferredRepo } = await downloadAndExtractArchive(sourceUrl, expectedSha256);
+  try {
+    if (manifest.entry.server) {
+      throw new Error('Per-user addons cannot include server-side Node.js code (entry.server). Use a client-only or declarative-proxy sandboxed addon.');
+    }
+    manifest.sandbox = 2;
+
+    const safeUserDir = path.join(USER_ADDONS_DIR, userId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    fs.mkdirSync(safeUserDir, { recursive: true, mode: 0o700 });
+    const destDir = path.join(safeUserDir, manifest.id);
+    fs.rmSync(destDir, { recursive: true, force: true });
+    fs.cpSync(addonRoot, destDir, { recursive: true });
+
+    const existing = db.prepare("SELECT install_token FROM user_addons WHERE user_id = ? AND addon_id = ? AND scope = 'user'").get(userId, manifest.id) as any;
+    const installToken = existing?.install_token || crypto.randomBytes(24).toString('hex');
+    const repoToSave = manifest.repository ?? inferredRepo ?? null;
+    manifest.routePrefix = `/apps/u/${installToken}`;
+
+    db.prepare(`
+      INSERT INTO user_addons (user_id, addon_id, scope, install_token, enabled, source_repo, manifest_json, approved_permissions_json, dir_path, updated_at)
+      VALUES (?, ?, 'user', ?, 1, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_id, addon_id) DO UPDATE SET
+        scope = 'user',
+        install_token = excluded.install_token,
+        enabled = 1,
+        source_repo = COALESCE(excluded.source_repo, user_addons.source_repo),
+        manifest_json = excluded.manifest_json,
+        approved_permissions_json = excluded.approved_permissions_json,
+        dir_path = excluded.dir_path,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(userId, manifest.id, installToken, repoToSave, JSON.stringify(manifest), JSON.stringify(manifest.permissions), destDir);
+
+    const row = db.prepare('SELECT * FROM user_addons WHERE user_id = ? AND addon_id = ?').get(userId, manifest.id);
+    const loaded = rowToUserAddon(row);
+    if (!loaded) throw new Error('User addon installed but failed to load');
+    return loaded;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function checkAddonUpdates(userId?: string): Promise<AddonUpdateStatus[]> {
+  const addons = userId ? listAddonsForUser(userId) : Array.from(loadedAddons.values());
   const results: AddonUpdateStatus[] = [];
-  for (const addon of loadedAddons.values()) {
+  for (const addon of addons) {
     const repo = addon.sourceRepo ?? addon.manifest.repository ?? null;
     if (!repo) {
       results.push({
         id: addon.id,
+        scope: addon.scope,
         repository: null,
         currentVersion: addon.manifest.version,
         latestVersion: null,
@@ -407,11 +663,12 @@ export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
       const hasUpdate = Boolean(latest.latestVersion) && compareSemver(latest.latestVersion, addon.manifest.version) > 0;
       results.push({
         id: addon.id,
+        scope: addon.scope,
         repository: repo,
         currentVersion: addon.manifest.version,
         latestVersion: latest.latestVersion,
         hasUpdate,
-        canAutoUpdate: addon.source === 'runtime' && Boolean(latest.downloadUrl),
+        canAutoUpdate: (addon.source === 'runtime' || addon.source === 'user') && Boolean(latest.downloadUrl),
         releaseUrl: latest.releaseUrl,
         downloadUrl: latest.downloadUrl,
         sha256: latest.sha256,
@@ -420,6 +677,7 @@ export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
     } catch (err: any) {
       results.push({
         id: addon.id,
+        scope: addon.scope,
         repository: repo,
         currentVersion: addon.manifest.version,
         latestVersion: null,
@@ -436,10 +694,14 @@ export async function checkAddonUpdates(): Promise<AddonUpdateStatus[]> {
   return results;
 }
 
-export async function updateRuntimeAddonFromRelease(id: string): Promise<LoadedAddon> {
-  const addon = loadedAddons.get(id);
-  if (!addon) throw new Error('Addon not found');
-  if (addon.source !== 'runtime') {
+export async function updateRuntimeAddonFromRelease(
+  id: string,
+  opts: { approvedEscalation?: boolean; userId?: string; scope?: 'global' | 'user' } = {},
+): Promise<{ addon?: LoadedAddon; requiresApproval?: boolean; inspection?: InspectedAddonArchive }> {
+  const isUser = opts.scope === 'user' && Boolean(opts.userId);
+  const addon = isUser ? resolveAddonForUser(opts.userId!, id) : loadedAddons.get(id);
+  if (!addon || (isUser && addon.scope !== 'user')) throw new Error('Addon not found');
+  if (!isUser && addon.source !== 'runtime') {
     throw new Error(`"${addon.manifest.name}" is mounted from ${addon.source} disk; update it with git pull && npm run build instead.`);
   }
   const repo = addon.sourceRepo ?? addon.manifest.repository;
@@ -450,7 +712,17 @@ export async function updateRuntimeAddonFromRelease(id: string): Promise<LoadedA
   if (!latest.downloadUrl) {
     throw new Error(`Latest release v${latest.latestVersion} of ${repo} does not include a .tar.gz asset.`);
   }
-  return installAddonFromArchive(latest.downloadUrl, latest.sha256 ?? undefined);
+
+  // Always inspect first and block silent privilege escalations unless explicitly approved.
+  const inspection = await inspectAddonArchive(latest.downloadUrl, latest.sha256 ?? undefined, addon.manifest);
+  if (inspection.securityDiff?.escalated && !opts.approvedEscalation) {
+    return { requiresApproval: true, inspection };
+  }
+
+  const updated = isUser
+    ? await installUserAddonFromArchive(opts.userId!, latest.downloadUrl, inspection.sha256)
+    : await installAddonFromArchive(latest.downloadUrl, inspection.sha256);
+  return { addon: updated };
 }
 
 export async function uninstallRuntimeAddon(id: string): Promise<boolean> {
@@ -458,7 +730,18 @@ export async function uninstallRuntimeAddon(id: string): Promise<boolean> {
   if (!addon || addon.source !== 'runtime') return false;
   fs.rmSync(addon.dir, { recursive: true, force: true });
   db.prepare('DELETE FROM installed_addons WHERE id = ?').run(id);
+  db.prepare("DELETE FROM user_addons WHERE addon_id = ? AND scope = 'global'").run(id);
   await discoverAddons();
+  return true;
+}
+
+export function uninstallUserAddon(userId: string, id: string): boolean {
+  const row = db.prepare("SELECT dir_path FROM user_addons WHERE user_id = ? AND addon_id = ? AND scope = 'user'").get(userId, id) as any;
+  if (!row) return false;
+  if (row.dir_path && path.resolve(row.dir_path).startsWith(path.resolve(USER_ADDONS_DIR) + path.sep)) {
+    fs.rmSync(row.dir_path, { recursive: true, force: true });
+  }
+  db.prepare("DELETE FROM user_addons WHERE user_id = ? AND addon_id = ? AND scope = 'user'").run(userId, id);
   return true;
 }
 
@@ -466,20 +749,39 @@ const escapeHtmlAttr = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
- * Rewrites `index.html` `<head>` metadata for `/apps/:addonId` requests so mobile browsers
- * (especially iOS Safari, which ignores JS-mutated manifest/icon tags) install the addon
- * as its own standalone Home Screen PWA instead of GlassExpense.
+ * Rewrites `index.html` `<head>` metadata for `/apps/:addonId` (global) and `/apps/u/:token` (per-user)
+ * requests so mobile browsers (especially iOS Safari) install each addon as its own standalone PWA.
  */
 export function rewriteHtmlForAddon(html: string, reqPath: string): string {
-  const match = /^\/apps\/([a-z0-9][a-z0-9_-]{0,31})(?:\/.*)?$/i.exec(reqPath);
-  if (!match || reqPath.endsWith('/manifest.webmanifest')) return html;
+  if (reqPath.endsWith('/manifest.webmanifest')) return html;
 
-  const addon = getLoadedAddon(match[1]);
+  let addon: LoadedAddon | null | undefined = null;
+  let assetPrefix = '';
+  let manifestHref = '';
+
+  const userMatch = /^\/apps\/u\/([a-f0-9]{24,64})(?:\/.*)?$/i.exec(reqPath);
+  if (userMatch) {
+    addon = getAddonByInstallToken(userMatch[1]);
+    if (addon) {
+      assetPrefix = `/addons/u/${userMatch[1]}`;
+      manifestHref = `/apps/u/${userMatch[1]}/manifest.webmanifest`;
+    }
+  } else {
+    const match = /^\/apps\/([a-z0-9][a-z0-9_-]{0,31})(?:\/.*)?$/i.exec(reqPath);
+    if (match) {
+      addon = getLoadedAddon(match[1]);
+      if (addon) {
+        assetPrefix = `/addons/${addon.id}`;
+        manifestHref = `/apps/${addon.id}/manifest.webmanifest`;
+      }
+    }
+  }
+
   if (!addon || !addon.enabled) return html;
 
   const m = addon.manifest;
   const resolveIcon = (raw: string) =>
-    raw.startsWith('/') ? raw : `/addons/${addon.id}/${raw.replace(/^\/+/, '')}`;
+    raw.startsWith('/') ? raw : `${assetPrefix}/${raw.replace(/^\/+/, '')}`;
 
   const parsedIcons = (m.pwa?.icons ?? []).map((ic) => {
     if (typeof ic === 'string') {
@@ -490,7 +792,6 @@ export function rewriteHtmlForAddon(html: string, reqPath: string): string {
     return { src, sizes: ic.sizes || '192x192', type: ic.type || (src.endsWith('.svg') ? 'image/svg+xml' : 'image/png') };
   });
 
-  // iOS Safari requires PNG for apple-touch-icon (it ignores SVGs for Home Screen tiles).
   const seenApple = new Set<string>();
   const pngIcons = parsedIcons.filter(ic => {
     if (!(ic.type === 'image/png' || /\.png($|\?)/i.test(ic.src))) return false;
@@ -508,7 +809,6 @@ export function rewriteHtmlForAddon(html: string, reqPath: string): string {
   const shortName = escapeHtmlAttr(m.shortName || m.name);
   const description = escapeHtmlAttr(m.pwa?.description || m.description || `${m.name} for GlassExpense`);
   const themeColor = escapeHtmlAttr(m.pwa?.themeColor || '#121317');
-  const manifestHref = `/apps/${addon.id}/manifest.webmanifest`;
 
   let out = html
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
@@ -516,7 +816,6 @@ export function rewriteHtmlForAddon(html: string, reqPath: string): string {
     .replace(/<meta\s+name=["']theme-color["'][^>]*>/i, `<meta name="theme-color" content="${themeColor}" />`)
     .replace(/<meta\s+name=["']apple-mobile-web-app-title["'][^>]*>/i, `<meta name="apple-mobile-web-app-title" content="${shortName}" />`);
 
-  // Strip ALL manifest, favicon, and apple-touch-icon links (vite-plugin-pwa injects a second manifest link in dist/index.html)
   const headTags = [
     `<link rel="manifest" href="${manifestHref}" />`,
     `<link rel="icon" type="${escapeHtmlAttr(favicon.type)}" sizes="${escapeHtmlAttr(favicon.sizes)}" href="${escapeHtmlAttr(favicon.src)}" />`,

@@ -1,6 +1,6 @@
-import type { Express } from 'express';
+import express, { type Express } from 'express';
 import crypto from 'crypto';
-import { ValidationError } from '../security.js';
+import { ValidationError, assertSafeOutboundUrl } from '../security.js';
 import { authenticateToken, requireSession, aiLimiter, enforceAiLimits } from '../middleware.js';
 import { AiError, chat, listModels, type ChatMessage } from '../ai-client.js';
 import { AI_RESEARCH_TIMEOUT_MS } from '../config.js';
@@ -61,6 +61,49 @@ export function registerAiRoutes(app: Express) {
       const p = parseProfile(req.body?.profile, 180_000);
       const out = await chat({ ...p, messages: parseMessages(req.body?.messages), json: req.body?.json === true });
       res.json({ content: out.content });
+    } catch (err) { fail(res, err); }
+  });
+
+  // Multimodal Vision relay for sandboxed addons (host supplies user's BYOK profile; addon never sees api_key).
+  app.post('/api/ai/vision', express.json({ limit: '10mb' }), ...guard, async (req: any, res) => {
+    try {
+      const p = parseProfile(req.body?.profile, 60_000);
+      const safeBase = await assertSafeOutboundUrl(p.baseUrl);
+      const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : '';
+      const mimeType = typeof req.body?.mimeType === 'string' && /^image\/(jpeg|png|webp)$/.test(req.body.mimeType)
+        ? req.body.mimeType
+        : 'image/jpeg';
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 4000) : '';
+      if (!imageBase64 || imageBase64.length < 32 || imageBase64.length > 8_000_000) {
+        throw new ValidationError('Valid imageBase64 is required');
+      }
+      if (!prompt) throw new ValidationError('prompt is required');
+
+      const endpoint = safeBase.endsWith('/chat/completions') ? safeBase : `${safeBase}/chat/completions`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (p.apiKey) headers.Authorization = `Bearer ${p.apiKey}`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(p.timeoutMs),
+        body: JSON.stringify({
+          model: p.model,
+          temperature: 0,
+          ...(req.body?.json === true ? { response_format: { type: 'json_object' } } : {}),
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+            ],
+          }],
+        }),
+      });
+      if (!resp.ok) throw new AiError(`Vision provider returned HTTP ${resp.status}`, resp.status);
+      const data: any = await resp.json();
+      const content = String(data?.choices?.[0]?.message?.content ?? '');
+      res.json({ content });
     } catch (err) { fail(res, err); }
   });
 

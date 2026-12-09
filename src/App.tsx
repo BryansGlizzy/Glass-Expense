@@ -97,6 +97,7 @@ export default function App() {
           <Route path="/legal" element={<Legal />} />
           
           {/* Standalone Addon PWA Routes (Odoo-style apps inside GE) */}
+          <Route path="/apps/u/:installToken/*" element={<ProtectedRoute><AddonAppShell /></ProtectedRoute>} />
           <Route path="/apps/:addonId/*" element={<ProtectedRoute><AddonAppShell /></ProtectedRoute>} />
 
           {/* Protected App Routes */}

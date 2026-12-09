@@ -565,6 +565,9 @@ Copy `.env.example` to `.env`. Configuration is parsed and validated in [server/
 | `KDF_MIN_ITERATIONS` / `KDF_DEFAULT_ITERATIONS` | Minimum accepted PBKDF2 iterations / default advertised for unknown users | `300000` / `600000` | Optional |
 | `RATE_LIMIT_MULTIPLIER` | Scales all rate limits. **Tests only; keep `1` in production.** | `1` | Optional |
 | `ALLOW_PRIVATE_AI_URLS` | Allow AI provider URLs on private networks (local Ollama). Keep `false` when internet-facing | `false` | Optional |
+| `ADDON_ALLOW_SERVER_CODE` | Allow legacy v1 global addons to load `entry.server` Node.js bundles (`false` recommended; v2 sandboxed addons use declarative `proxies`) | `false` | Optional |
+| `ADDON_ALLOWED_LOCAL_HOSTS` | Comma-separated local/private `host[:port]` endpoints permitted for declarative addon proxies (plain HTTP). Self-hosted `OSM_OSRM_URL` / `OSM_PHOTON_URL` hosts are auto-included | — | Optional |
+| `UPDATE_BRANCH` | Git branch pulled by `scripts/update.sh` (and the Admin Web UI updater) | `main` | Optional |
 
 ### Running
 
@@ -593,7 +596,7 @@ docker exec -it <container> node_modules/.bin/tsx scripts/promote-admin.ts you@e
 ```
 **OTA in the container.** `dist/` is baked into the image, so `scripts/docker-entrypoint.sh` runs `build-ota.js` (with `OTA_SKIP_BUILD=1 OTA_ONLY_IF_CHANGED=1`) before starting the server: the web bundle is zipped into `/data/updates` and `version.json` is written only when `dist/` differs from the last published bundle (content hash stored as `distHash`). Restarting an unchanged image never bumps the version; pulling a new image publishes the next patch version automatically. A failure to publish is logged and the server still starts. `OTA_AUTO_PUBLISH=0` disables it; `OTA_NOTES` sets the release notes. `archiver` is therefore a production dependency.
 
-**Bare-metal updates.** `scripts/update.sh` (root) does the same job without Docker: stop, zip backup, fast-forward `git pull`, `npm ci`, `npm run build`, start, health check, then publish the OTA bundle from the fresh `dist/`. The OTA step runs only after a healthy start and is non-fatal (the web release stays live; re-run `npm run build:ota`). `BUILD_OTA=0` skips it, `OTA_NOTES` sets the notes. `build-ota.js` reads `DATA_DIR` from `.env` like the server.
+**Bare-metal updates.** `scripts/update.sh` (root) does the same job without Docker: stop, zip backup, fast-forward `git pull`, `npm ci`, `npm run build`, start, health check, then publish the OTA bundle from the fresh `dist/`. The OTA step runs only after a healthy start and is non-fatal (the web release stays live; re-run `npm run build:ota`). `BUILD_OTA=0` skips it, `OTA_NOTES` sets the notes. `build-ota.js` reads `DATA_DIR` from `.env` like the server. On bare-metal `systemd` deployments, admins can also trigger `scripts/update.sh` directly from **Settings → Account** or **Admin Portal** via the **Server Update** card (`POST /api/admin/server-update/run`), which spawns the script inside an isolated transient unit (`systemd-run`) and displays a 120-second progress overlay with automatic reconnection and reload.
 
 See the README "Docker" section for the plain `docker run` form, upgrades and publishing. Keep exactly one container running.
 
@@ -607,7 +610,7 @@ See the README "Docker" section for the plain `docker run` form, upgrades and pu
 
 ## 11b. Admin system
 
-Admin rights come **only** from the `users.is_admin` flag (no e-mail matching at request time): the first account is admin; `npm run admin:promote -- <email>` grants it; on boot the existing account matching `ADMIN_EMAIL` is promoted once and that address is reserved against registration by anyone else. Admin routes need an interactive session (never an API key). Admins can manage e-mail/plan, delete users, view stats, edit SaaS limits and manage license keys — but **cannot read user data and cannot set passwords** (the server never has them). Details and endpoint list: [API.md §8](API.md#8-administration-the-admin-system).
+Admin rights come **only** from the `users.is_admin` flag (no e-mail matching at request time): the first account is admin; `npm run admin:promote -- <email>` grants it; on boot the existing account matching `ADMIN_EMAIL` is promoted once and that address is reserved against registration by anyone else. Admin routes need an interactive session (never an API key). Admins can manage e-mail/plan, grant or revoke per-user custom addon installation (`can_install_addons`), delete users, view stats, edit SaaS limits, trigger bare-metal server updates, and manage license keys — but **cannot read user data and cannot set passwords** (the server never has them). Addons installed by non-admin users are strictly isolated to that user (`sandbox: 2` opaque-origin iframe, zero server code, per-user storage and standalone PWA token `/apps/u/<token>`). Details and endpoint list: [API.md §8](API.md#8-administration-the-admin-system) and [ADDON_DEVELOPMENT.md](ADDON_DEVELOPMENT.md).
 
 ## 11c. Testing
 

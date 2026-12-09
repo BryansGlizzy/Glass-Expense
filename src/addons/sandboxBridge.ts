@@ -1,0 +1,316 @@
+import type { AddonSummary, GeAddonSdk } from './types';
+
+/**
+ * Builds the `allow` attribute for the sandboxed iframe based strictly on declared manifest permissions.
+ */
+export function iframeAllowAttr(permissions: readonly string[]): string {
+  const perms = new Set(permissions);
+  const features: string[] = [];
+  if (perms.has('jobs:attachments') || perms.has('ai:vision') || perms.has('camera')) {
+    features.push('camera');
+  }
+  if (perms.has('geolocation') || perms.has('tax:provide_mileage')) {
+    features.push('geolocation');
+  }
+  features.push('clipboard-write');
+  return features.join('; ');
+}
+
+/**
+ * Minimal bootstrap HTML executed inside `<iframe sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox">`.
+ *
+ * Security properties:
+ * - Opaque `null` origin (no `allow-same-origin`): zero access to host DOM, cookies, localStorage, sessionStorage, token, or master_key.
+ * - Strict CSP `connect-src 'none'`: addon cannot make direct network calls; all data & proxy calls MUST traverse the host RPC bridge.
+ * - Binary files transfer zero-copy via ArrayBuffer transferables.
+ */
+export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): string {
+  const bg = (addon.pwa?.backgroundColor || '#121317').replace(/[^#a-zA-Z0-9(),.\s-]/g, '');
+  const safeOrigin = hostOrigin.replace(/["'<>]/g, '');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src blob: data: ${safeOrigin}; font-src data:; connect-src 'none';" />
+  <style>
+    html, body, #root { margin: 0; padding: 0; width: 100%; min-height: 100%; background: ${bg}; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    const pending = new Map();
+    let seq = 0;
+
+    async function packBlob(file) {
+      if (!file) return null;
+      const buf = await file.arrayBuffer();
+      return {
+        __geBlob: true,
+        buffer: buf,
+        type: file.type || 'application/octet-stream',
+        name: file.name || 'file.bin',
+      };
+    }
+
+    function collectTransferables(val, list = []) {
+      if (!val || typeof val !== 'object') return list;
+      if (val instanceof ArrayBuffer) { list.push(val); return list; }
+      if (Array.isArray(val)) { for (const x of val) collectTransferables(x, list); return list; }
+      for (const v of Object.values(val)) collectTransferables(v, list);
+      return list;
+    }
+
+    function rpc(method, args = []) {
+      return new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        const transfer = collectTransferables(args);
+        window.parent.postMessage({ type: 'ge:rpc', id, method, args }, '*', transfer);
+      });
+    }
+
+    // Intercept relative host links (e.g. Back to GlassExpense "/dashboard") and ask host to navigate cleanly.
+    document.addEventListener('click', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (href.startsWith('/')) {
+        e.preventDefault();
+        window.parent.postMessage({ type: 'ge:navigate', href }, '*');
+      }
+    });
+
+    function createRpcSdk(meta) {
+      return {
+        addonId: meta.addonId,
+        user: meta.user,
+        host: meta.host,
+        jobs: {
+          list: () => rpc('jobs.list'),
+          get: (jobId) => rpc('jobs.get', [jobId]),
+          updateIntake: (jobId, patch) => rpc('jobs.updateIntake', [jobId, patch]),
+          appendEstimateItems: (jobId, items) => rpc('jobs.appendEstimateItems', [jobId, items]),
+          setAddonCard: (jobId, card) => rpc('jobs.setAddonCard', [jobId, card]),
+        },
+        attachments: {
+          list: (jobId, opts) => rpc('attachments.list', [jobId, opts]),
+          upload: async (jobId, file, opts) => rpc('attachments.upload', [jobId, await packBlob(file), opts]),
+          downloadBlobUrl: async (jobId, attachment) => {
+            const packed = await rpc('attachments.downloadBlob', [jobId, attachment]);
+            return URL.createObjectURL(new Blob([packed.buffer], { type: packed.type || 'image/jpeg' }));
+          },
+          remove: (jobId, attachmentId) => rpc('attachments.remove', [jobId, attachmentId]),
+        },
+        records: {
+          list: (scopeType, scopeId, recordType) => rpc('records.list', [scopeType, scopeId, recordType]),
+          put: (params) => rpc('records.put', [params]),
+          remove: (id) => rpc('records.remove', [id]),
+        },
+        expenses: {
+          create: async (jobId, input) => {
+            const packed = input?.receiptFile ? await packBlob(input.receiptFile) : null;
+            return rpc('expenses.create', [jobId, { ...input, receiptFile: packed }]);
+          },
+        },
+        orgs: {
+          list: () => rpc('orgs.list'),
+          listMembers: (orgId) => rpc('orgs.listMembers', [orgId]),
+          listAssignments: (orgId, jobId) => rpc('orgs.listAssignments', [orgId, jobId]),
+        },
+        ai: {
+          getSettings: () => rpc('ai.getSettings'),
+          vision: async (input) => rpc('ai.vision', [{ ...input, image: await packBlob(input.image) }]),
+          ocrTextLocal: async (file) => rpc('ai.ocrTextLocal', [await packBlob(file)]),
+        },
+        tax: {
+          setContribution: (taxYear, data) => rpc('tax.setContribution', [taxYear, data]),
+        },
+        proxyFetch: (proxyName, subpath, init) => rpc('proxyFetch', [proxyName, subpath, init]),
+        getProxyEnv: () => rpc('getProxyEnv'),
+        addonFetch: (subpath, init) => rpc('addonFetch', [subpath, init]),
+      };
+    }
+
+    window.addEventListener('message', async (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ge:rpc-res') {
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (msg.ok) entry.resolve(msg.result);
+        else entry.reject(new Error(msg.error || 'Addon RPC error'));
+        return;
+      }
+      if (msg.type === 'ge:bootstrap') {
+        try {
+          const sdk = createRpcSdk(msg.sdkMeta);
+          const blob = new Blob([msg.code], { type: 'text/javascript' });
+          const url = URL.createObjectURL(blob);
+          const mod = await import(url);
+          URL.revokeObjectURL(url);
+          const resolved = mod?.default?.mount || mod?.default?.App ? mod.default : mod;
+          const rootEl = document.getElementById('root');
+          if (typeof resolved?.mount === 'function') {
+            resolved.mount(rootEl, { sdk, addon: msg.addon, subpath: msg.subpath });
+          } else {
+            throw new Error('Sandboxed v2 addon must export mount(container, { sdk, addon, subpath })');
+          }
+          window.parent.postMessage({ type: 'ge:mounted' }, '*');
+        } catch (err) {
+          const rootEl = document.getElementById('root');
+          if (rootEl) {
+            rootEl.innerHTML = '<div style="padding:24px;font-family:system-ui;color:#f87171;">Failed to start sandboxed addon: ' + String(err?.message || err).replace(/</g, '&lt;') + '</div>';
+          }
+          window.parent.postMessage({ type: 'ge:mount-error', error: String(err?.message || err) }, '*');
+        }
+      }
+    });
+
+    window.parent.postMessage({ type: 'ge:sandbox-ready' }, '*');
+  </script>
+</body>
+</html>`;
+}
+
+function unpackBlob(packed: any): File | Blob | null {
+  if (!packed || !packed.__geBlob || !(packed.buffer instanceof ArrayBuffer)) return null;
+  const blob = new Blob([packed.buffer], { type: packed.type || 'application/octet-stream' });
+  try {
+    return new File([blob], packed.name || 'file.bin', { type: blob.type });
+  } catch {
+    return blob;
+  }
+}
+
+/**
+ * Attaches the host-side RPC listener for a mounted sandboxed addon iframe.
+ * Returns a cleanup function.
+ */
+export function attachSandboxHostBridge(params: {
+  iframe: HTMLIFrameElement;
+  addon: AddonSummary;
+  sdk: GeAddonSdk;
+  bundleCode: string;
+  subpath: string;
+  onNavigate: (href: string) => void;
+  onMounted?: () => void;
+  onError?: (err: string) => void;
+}): () => void {
+  const { iframe, addon, sdk, bundleCode, subpath, onNavigate, onMounted, onError } = params;
+
+  const dispatch = async (method: string, args: any[]): Promise<{ result: any; transfer?: Transferable[] }> => {
+    switch (method) {
+      case 'jobs.list': return { result: await sdk.jobs.list() };
+      case 'jobs.get': return { result: await sdk.jobs.get(args[0]) };
+      case 'jobs.updateIntake': return { result: await sdk.jobs.updateIntake(args[0], args[1]) };
+      case 'jobs.appendEstimateItems': return { result: await sdk.jobs.appendEstimateItems(args[0], args[1]) };
+      case 'jobs.setAddonCard': return { result: await sdk.jobs.setAddonCard(args[0], args[1]) };
+      case 'attachments.list': return { result: await sdk.attachments.list(args[0], args[1]) };
+      case 'attachments.upload': {
+        const file = unpackBlob(args[1]);
+        if (!file) throw new Error('Invalid attachment file');
+        return { result: await sdk.attachments.upload(args[0], file, args[2]) };
+      }
+      case 'attachments.downloadBlob': {
+        const blobUrl = await sdk.attachments.downloadBlobUrl(args[0], args[1]);
+        try {
+          const resp = await fetch(blobUrl);
+          const buf = await resp.arrayBuffer();
+          return {
+            result: { __geBlob: true, buffer: buf, type: args[1]?.mime || 'image/jpeg' },
+            transfer: [buf],
+          };
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      }
+      case 'attachments.remove': return { result: await sdk.attachments.remove(args[0], args[1]) };
+      case 'records.list': return { result: await sdk.records.list(args[0], args[1], args[2]) };
+      case 'records.put': return { result: await sdk.records.put(args[0]) };
+      case 'records.remove': return { result: await sdk.records.remove(args[0]) };
+      case 'expenses.create': {
+        const input = { ...(args[1] || {}) };
+        if (input.receiptFile) input.receiptFile = unpackBlob(input.receiptFile);
+        return { result: await sdk.expenses.create(args[0], input) };
+      }
+      case 'orgs.list': return { result: await sdk.orgs.list() };
+      case 'orgs.listMembers': return { result: await sdk.orgs.listMembers(args[0]) };
+      case 'orgs.listAssignments': return { result: await sdk.orgs.listAssignments(args[0], args[1]) };
+      case 'ai.getSettings': return { result: await sdk.ai.getSettings() };
+      case 'ai.vision': {
+        const input = args[0] || {};
+        const img = unpackBlob(input.image);
+        if (!img) throw new Error('Valid image is required for AI Vision');
+        return { result: await sdk.ai.vision({ image: img, prompt: String(input.prompt || ''), json: input.json }) };
+      }
+      case 'ai.ocrTextLocal': {
+        const file = unpackBlob(args[0]);
+        if (!file) throw new Error('Valid image is required for local OCR');
+        return { result: await sdk.ai.ocrTextLocal(file) };
+      }
+      case 'tax.setContribution': return { result: await sdk.tax.setContribution(args[0], args[1]) };
+      case 'proxyFetch': return { result: await sdk.proxyFetch(args[0], args[1], args[2]) };
+      case 'getProxyEnv': return { result: await sdk.getProxyEnv() };
+      case 'addonFetch': return { result: await sdk.addonFetch(args[0], args[1]) };
+      default:
+        throw new Error(`Unknown addon RPC method: ${method}`);
+    }
+  };
+
+  const onMessage = async (event: MessageEvent) => {
+    if (!iframe.contentWindow || event.source !== iframe.contentWindow) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.type === 'ge:sandbox-ready') {
+      iframe.contentWindow.postMessage({
+        type: 'ge:bootstrap',
+        code: bundleCode,
+        addon,
+        subpath,
+        sdkMeta: {
+          addonId: sdk.addonId,
+          user: sdk.user,
+          host: {
+            ...sdk.host,
+            iconUrl: `${window.location.origin}${sdk.host.iconUrl}`,
+          },
+        },
+      }, '*');
+      return;
+    }
+
+    if (msg.type === 'ge:mounted') {
+      onMounted?.();
+      return;
+    }
+    if (msg.type === 'ge:mount-error') {
+      onError?.(String(msg.error || 'Failed to mount addon'));
+      return;
+    }
+
+    if (msg.type === 'ge:navigate') {
+      const href = typeof msg.href === 'string' ? msg.href : '';
+      if (href.startsWith('/') && !href.startsWith('//')) {
+        onNavigate(href);
+      }
+      return;
+    }
+
+    if (msg.type === 'ge:rpc') {
+      const { id, method, args } = msg;
+      try {
+        const { result, transfer } = await dispatch(String(method || ''), Array.isArray(args) ? args : []);
+        iframe.contentWindow?.postMessage({ type: 'ge:rpc-res', id, ok: true, result }, '*', transfer || []);
+      } catch (err: any) {
+        iframe.contentWindow?.postMessage({ type: 'ge:rpc-res', id, ok: false, error: err?.message || 'RPC call failed' }, '*');
+      }
+    }
+  };
+
+  window.addEventListener('message', onMessage);
+  return () => window.removeEventListener('message', onMessage);
+}

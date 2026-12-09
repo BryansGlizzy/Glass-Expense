@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Users, LayoutDashboard, Search, Key, Mail, ShieldAlert, BarChart3, Edit2, AlertTriangle, CheckCircle2, Star } from 'lucide-react';
+import { Users, LayoutDashboard, Search, Key, Mail, ShieldAlert, BarChart3, Edit2, AlertTriangle, CheckCircle2, Star, Puzzle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router';
+import ServerUpdateCard from '../components/ServerUpdateCard';
 
 // Add to your globals or separate types file in real apps
 interface AdminUser {
@@ -11,6 +12,8 @@ interface AdminUser {
   email: string | null;
   created_at: string;
   plan: string;
+  is_admin?: number;
+  can_install_addons?: number;
 }
 
 interface Stats {
@@ -97,6 +100,20 @@ export default function AdminPortal() {
 
     fetchData();
   }, [user, token, navigate]);
+
+  const handleToggleUserAddons = async (u: AdminUser) => {
+    const nextVal = !u.can_install_addons;
+    try {
+      const res = await fetch(`/api/admin/users/${u.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ can_install_addons: nextVal }),
+      });
+      if (res.ok) {
+        setUsers(prev => prev.map(x => (x.id === u.id ? { ...x, can_install_addons: nextVal ? 1 : 0 } : x)));
+      }
+    } catch { /* ignore */ }
+  };
 
   const handleUpdate = async () => {
     if (!selectedUser || !modalMode || !modalInput) return;
@@ -397,6 +414,7 @@ export default function AdminPortal() {
                 <th className="p-4 font-medium border-b border-white/5">Username</th>
                 <th className="p-4 font-medium border-b border-white/5">Email</th>
                 <th className="p-4 font-medium border-b border-white/5">Plan</th>
+                <th className="p-4 font-medium border-b border-white/5">Custom Addons</th>
                 <th className="p-4 font-medium border-b border-white/5">Joined</th>
                 <th className="p-4 font-medium border-b border-white/5 text-right">Actions</th>
               </tr>
@@ -418,6 +436,28 @@ export default function AdminPortal() {
                     <span className="px-2.5 py-1 bg-white/5 rounded-lg text-xs font-medium border border-white/10 uppercase tracking-wider text-slate-300">
                       {u.plan}
                     </span>
+                  </td>
+                  <td className="p-4">
+                    {u.is_admin ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
+                        <Puzzle className="w-3 h-3" />
+                        Admin (Always)
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleUserAddons(u)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                          u.can_install_addons
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                            : 'bg-white/5 text-slate-400 border-white/10 hover:text-white hover:bg-white/10'
+                        }`}
+                        title="Allow this user to install sandboxed personal addons"
+                      >
+                        <Puzzle className="w-3 h-3" />
+                        {u.can_install_addons ? 'Allowed' : 'Blocked'}
+                      </button>
+                    )}
                   </td>
                   <td className="p-4 text-slate-400 text-sm">{new Date(u.created_at).toLocaleDateString()}</td>
                   <td className="p-4">
@@ -451,7 +491,7 @@ export default function AdminPortal() {
               ))}
               {filteredUsers.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-slate-500">
+                  <td colSpan={6} className="p-8 text-center text-slate-500">
                     No users found matching "{search}"
                   </td>
                 </tr>
@@ -461,6 +501,8 @@ export default function AdminPortal() {
         </div>
       </div>
       )}
+
+      <ServerUpdateCard />
 
       {activeTab === 'config' && (
         <div className="glass-panel overflow-hidden p-6 space-y-6">

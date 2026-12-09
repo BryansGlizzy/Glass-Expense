@@ -140,3 +140,34 @@ export const assertSafeOutboundUrl = async (raw: unknown): Promise<string> => {
   }
   return url.toString().replace(/\/$/, '');
 };
+
+/**
+ * SSRF guard for declarative addon proxies:
+ * - Requires HTTPS on public hosts (no credentials, no private/loopback/metadata IPs)
+ * - Plain HTTP and private/loopback hosts are permitted ONLY when the exact `host` (or `host:port`)
+ *   is explicitly listed in `allowedLocalHosts` (operator `.env` `ADDON_ALLOWED_LOCAL_HOSTS`).
+ */
+export const assertSafeProxyUrl = async (raw: unknown, allowedLocalHosts: readonly string[] = []): Promise<string> => {
+  if (typeof raw !== 'string' || !raw.trim()) throw new ValidationError('Proxy URL is required');
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new ValidationError('Proxy URL is not valid');
+  }
+  if (url.username || url.password) throw new ValidationError('Proxy URL must not contain credentials');
+  const hostPort = url.host.toLowerCase();
+  const hostOnly = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const allowlisted = allowedLocalHosts.some(h => h === hostPort || h === hostOnly);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowlisted)) {
+    throw new ValidationError(`Proxy URL must use https (host "${hostPort}" is not in ADDON_ALLOWED_LOCAL_HOSTS)`);
+  }
+  if (!allowlisted) {
+    const addresses = net.isIP(hostOnly) ? [{ address: hostOnly }] : await dns.lookup(hostOnly, { all: true }).catch(() => []);
+    if (addresses.length === 0) throw new ValidationError('Proxy host could not be resolved');
+    if (addresses.some(a => isPrivateAddress(a.address))) {
+      throw new ValidationError('Proxy URL must not point to a private or internal address');
+    }
+  }
+  return url.toString().replace(/\/$/, '');
+};

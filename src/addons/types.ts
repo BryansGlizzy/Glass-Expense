@@ -3,6 +3,22 @@ import type { JobView } from '../e2ee/store';
 import type { JobIntake } from '../invoice/intake';
 import type { OrgView, OrgMemberView, OrgAssignmentView } from '../e2ee/orgs';
 
+export interface AddonPwaConfig {
+  themeColor?: string;
+  backgroundColor?: string;
+  description?: string;
+  icons?: Array<string | { src: string; sizes?: string; type?: string; purpose?: string }>;
+}
+
+export interface AddonProxyRuleSummary {
+  baseUrl?: string;
+  baseUrlEnv?: string;
+  fallbackUrl?: string;
+  methods?: Array<'GET' | 'POST'>;
+  cacheTtlSec?: number;
+  allowCustomBaseUrl?: boolean;
+}
+
 export interface AddonSummary {
   id: string;
   name: string;
@@ -10,23 +26,25 @@ export interface AddonSummary {
   version: string;
   description: string | null;
   routePrefix: string;
-  pwa: {
-    themeColor?: string;
-    backgroundColor?: string;
-    description?: string;
-    icons?: Array<string | { src: string; sizes?: string; type?: string; purpose?: string }>;
-  } | null;
+  sandbox: 1 | 2;
+  scope: 'global' | 'user';
+  installToken?: string | null;
+  pwa: AddonPwaConfig | null;
   permissions: string[];
-  source: 'runtime' | 'repo' | 'local';
-  repository?: string | null;
+  proxies?: Record<string, AddonProxyRuleSummary> | null;
+  source: 'runtime' | 'repo' | 'local' | 'user';
+  repository: string | null;
   enabled: boolean;
   clientEntryUrl: string;
   manifestUrl: string;
   hasServerApi: boolean;
+  hasServerCode?: boolean;
+  serverCodeBlocked?: boolean;
 }
 
 export interface AddonUpdateStatus {
   id: string;
+  scope: 'global' | 'user';
   repository: string | null;
   currentVersion: string;
   latestVersion: string | null;
@@ -37,6 +55,49 @@ export interface AddonUpdateStatus {
   sha256: string | null;
   publishedAt: string | null;
   error?: string;
+}
+
+export interface ManifestSecurityDiff {
+  addedPermissions: string[];
+  addedProxies: string[];
+  addedServerCode: boolean;
+  escalated: boolean;
+}
+
+export interface InspectedAddonArchive {
+  manifest: {
+    id: string;
+    name: string;
+    shortName: string;
+    version: string;
+    description?: string;
+    repository?: string;
+    sandbox: 1 | 2;
+    permissions: string[];
+    proxies?: Record<string, AddonProxyRuleSummary>;
+    entry: { client: string; server?: string };
+  };
+  downloadUrl: string;
+  sha256: string;
+  inferredRepo: string | null;
+  hasServerCode: boolean;
+  securityDiff: ManifestSecurityDiff | null;
+}
+
+export interface AddonJobCardData {
+  title: string;
+  subtitle?: string;
+  badges?: Array<{ label: string; value: string }>;
+  actionLabel?: string;
+  updatedAt?: string;
+}
+
+export interface AddonProxyEnv {
+  osrmConfigured: boolean;
+  photonConfigured: boolean;
+  osrmUrl: string;
+  photonUrl: string;
+  region: string;
 }
 
 export interface JobAttachmentMeta {
@@ -110,6 +171,7 @@ export interface GeAddonSdk {
     get: (jobId: string) => Promise<JobView | null>;
     updateIntake: (jobId: string, patch: { vehicle?: Partial<NonNullable<JobIntake['vehicle']>>; fields?: Record<string, string> }) => Promise<JobView | null>;
     appendEstimateItems: (jobId: string, items: EstimateLineInput[]) => Promise<{ invoiceId: string }>;
+    setAddonCard: (jobId: string, card: AddonJobCardData | null) => Promise<void>;
   };
   attachments: {
     list: (jobId: string, opts?: { appOnly?: boolean }) => Promise<JobAttachmentView[]>;
@@ -138,9 +200,19 @@ export interface GeAddonSdk {
     listAssignments: (orgId: string, jobId?: string) => Promise<OrgAssignmentView[]>;
   };
   ai: {
-    getSettings: () => Promise<{ api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;
+    getSettings: () => Promise<{ configured?: boolean; api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;
+    vision: (input: { image: File | Blob; prompt: string; json?: boolean }) => Promise<{ content: string }>;
     ocrTextLocal: (file: File | Blob) => Promise<string>;
   };
+  tax: {
+    setContribution: (taxYear: number, data: TaxContribution) => Promise<void>;
+  };
+  proxyFetch: <T = any>(
+    proxyName: string,
+    subpath?: string,
+    init?: { method?: 'GET' | 'POST'; query?: Record<string, string | number | boolean | undefined>; body?: any; overrideBaseUrl?: string },
+  ) => Promise<T>;
+  getProxyEnv: () => Promise<AddonProxyEnv>;
   addonFetch: <T = any>(subpath: string, init?: { method?: string; body?: any }) => Promise<T>;
 }
 
@@ -152,5 +224,6 @@ export interface AddonHookRegistrar {
 export interface GeAddonModule {
   id?: string;
   register?: (sdk: GeAddonSdk, hooks: AddonHookRegistrar) => void | Promise<void>;
-  App: React.ComponentType<{ sdk: GeAddonSdk; addon: AddonSummary; subpath: string }>;
+  mount?: (container: HTMLElement, props: { sdk: GeAddonSdk; addon: AddonSummary; subpath: string }) => void | (() => void);
+  App?: React.ComponentType<{ sdk: GeAddonSdk; addon: AddonSummary; subpath: string }>;
 }
