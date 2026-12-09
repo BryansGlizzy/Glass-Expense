@@ -6,7 +6,11 @@ import type { PdfLogo } from '../logo';
  * Writes finished pages as a PDF-1.4 file: catalog, page tree, a page + content stream per page, the two standard fonts, an optional
  * logo image (/DCTDecode, the JPEG bytes unchanged) and link annotations. Used by the sheet-based writer (sheetPdf.ts). Deterministic: no clock, no randomness.
  */
-export function assemblePdf(pages: PageStream[], logo: PdfLogo | null): Uint8Array {
+export function assemblePdf(
+  pages: PageStream[],
+  logo: PdfLogo | null,
+  extraImages: Array<{ name: string; image: PdfLogo }> = [],
+): Uint8Array {
   const pageWidth = 612;
   const pageHeight = 792;
   const writer = new PdfBinaryWriter();
@@ -17,13 +21,17 @@ export function assemblePdf(pages: PageStream[], logo: PdfLogo | null): Uint8Arr
 
   const pageCount = pages.length;
   const annotCount = pages.reduce((n, p) => n + p.links.length, 0);
-  // Object layout: catalog, pages, (page, contents) per page, two fonts, then the optional logo image and link annotations.
-  // Without a logo and without links this is exactly the original layout.
-  const totalObjects = 4 + 2 * pageCount + (logo ? 1 : 0) + annotCount;
+  const allImages: Array<{ name: string; image: PdfLogo }> = [
+    ...(logo ? [{ name: 'Im1', image: logo }] : []),
+    ...extraImages,
+  ];
+  // Object layout: catalog, pages, (page, contents) per page, two fonts, then images and link annotations.
+  // Without extra images this is byte-for-byte identical to the original layout.
+  const totalObjects = 4 + 2 * pageCount + allImages.length + annotCount;
   const font1Obj = 3 + 2 * pageCount;
   const font2Obj = 4 + 2 * pageCount;
-  const logoObj = logo ? font2Obj + 1 : 0;
-  let nextAnnot = font2Obj + (logo ? 2 : 1);
+  const imageObjs = allImages.map((img, idx) => ({ ...img, objId: font2Obj + 1 + idx }));
+  let nextAnnot = font2Obj + 1 + imageObjs.length;
   const annotIds = pages.map(p => p.links.map(() => nextAnnot++));
 
   const offsets: number[] = new Array(totalObjects + 1);
@@ -43,12 +51,14 @@ export function assemblePdf(pages: PageStream[], logo: PdfLogo | null): Uint8Arr
     const pageObjId = 3 + 2 * i;
     const contentObjId = 4 + 2 * i;
     const pageContent = pages[i].getStreamBytes();
-    const xobject = logo ? `    /XObject <<\n      /Im1 ${logoObj} 0 R\n    >>\n` : '';
+    const xobject = imageObjs.length
+      ? `    /XObject <<\n${imageObjs.map(im => `      /${im.name} ${im.objId} 0 R`).join('\n')}\n    >>\n`
+      : '';
     const annots = annotIds[i].length ? `  /Annots [${annotIds[i].map(id => `${id} 0 R`).join(' ')}]\n` : '';
 
     offsets[pageObjId] = writer.getOffset();
     writer.writeString(
-`${pageObjId} 0 obj\n<<\n  /Type /Page\n  /Parent 2 0 R\n  /MediaBox [0 0 ${pageWidth} ${pageHeight}]\n  /Contents ${contentObjId} 0 R\n  /Resources <<\n    /Font <<\n      /F1 ${font1Obj} 0 R\n      /F2 ${font2Obj} 0 R\n    >>\n${xobject}    /ProcSet [/PDF /Text${logo ? ' /ImageC /ImageB' : ''}]\n  >>\n${annots}>>\nendobj\n`,
+`${pageObjId} 0 obj\n<<\n  /Type /Page\n  /Parent 2 0 R\n  /MediaBox [0 0 ${pageWidth} ${pageHeight}]\n  /Contents ${contentObjId} 0 R\n  /Resources <<\n    /Font <<\n      /F1 ${font1Obj} 0 R\n      /F2 ${font2Obj} 0 R\n    >>\n${xobject}    /ProcSet [/PDF /Text${imageObjs.length ? ' /ImageC /ImageB' : ''}]\n  >>\n${annots}>>\nendobj\n`,
     );
 
     offsets[contentObjId] = writer.getOffset();
@@ -63,11 +73,11 @@ export function assemblePdf(pages: PageStream[], logo: PdfLogo | null): Uint8Arr
   offsets[font2Obj] = writer.getOffset();
   writer.writeString(`${font2Obj} 0 obj\n<<\n  /Type /Font\n  /Subtype /Type1\n  /BaseFont /Helvetica-Bold\n  /Encoding /WinAnsiEncoding\n>>\nendobj\n`);
 
-  // Logo: the JPEG bytes are embedded unchanged (/DCTDecode)
-  if (logo) {
-    offsets[logoObj] = writer.getOffset();
-    writer.writeString(`${logoObj} 0 obj\n<<\n  /Type /XObject\n  /Subtype /Image\n  /Width ${logo.width}\n  /Height ${logo.height}\n  /ColorSpace /${logo.components === 1 ? 'DeviceGray' : 'DeviceRGB'}\n  /BitsPerComponent 8\n  /Filter /DCTDecode\n  /Length ${logo.bytes.byteLength}\n>>\nstream\n`);
-    writer.writeBytes(logo.bytes);
+  // Images (logo + optional job photos): JPEG bytes embedded unchanged (/DCTDecode)
+  for (const im of imageObjs) {
+    offsets[im.objId] = writer.getOffset();
+    writer.writeString(`${im.objId} 0 obj\n<<\n  /Type /XObject\n  /Subtype /Image\n  /Width ${im.image.width}\n  /Height ${im.image.height}\n  /ColorSpace /${im.image.components === 1 ? 'DeviceGray' : 'DeviceRGB'}\n  /BitsPerComponent 8\n  /Filter /DCTDecode\n  /Length ${im.image.bytes.byteLength}\n>>\nstream\n`);
+    writer.writeBytes(im.image.bytes);
     writer.writeString(`\nendstream\nendobj\n`);
   }
 

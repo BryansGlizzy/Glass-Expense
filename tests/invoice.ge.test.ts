@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { defaultSettings, normalizeSettings, effectiveRates, sheetLabelsFor } from '../src/invoice/settings.ts';
 import { applyPackage, normalizePackages, suggestPackages, packagesFromServices, automotiveStarter } from '../src/invoice/packages.ts';
-import { parseIntakeText, parseStructuredIntake, canonicalDescription, normalizePhone, displayPhone, normalizeName, normalizeStreet, parseVehicleLine, IntakeError } from '../src/invoice/intake.ts';
+import { parseIntakeText, parseStructuredIntake, resolveJobIntake, canonicalDescription, normalizePhone, displayPhone, normalizeName, normalizeStreet, parseVehicleLine, IntakeError } from '../src/invoice/intake.ts';
 import { buildNewInvoice, refreshFromJob, partsFromExpenses } from '../src/invoice/prefill.ts';
 import { confirmEstimate, reviewChecklist, ConfirmError, isFinal, reopenAsEstimate } from '../src/invoice/review.ts';
 import { applyPending, needsPending } from '../src/invoice/pending.ts';
@@ -16,7 +16,7 @@ import { geOf, withGe, addEvent } from '../src/invoice/ge.ts';
 import { createEmptyInvoice, addLaborItem, addPartItem } from '../src/invoice/model.ts';
 import { calculateTotals } from '../src/invoice/totals.ts';
 import { normalizeInvoice } from '../src/invoice/normalize.ts';
-import { renderPdf } from '../src/invoice/render.ts';
+import { fillEmailTemplate, payInfo, renderPdf, renderSheet } from '../src/invoice/render.ts';
 import { buildBrief, buildDraftMessages, parseDraft, applyDraft, verifyAiLines, medianBilledHours, DraftError } from '../src/invoice/aiDraft.ts';
 import { mergeResearch } from '../src/invoice/research.ts';
 import { jobBadge, attentionItems } from '../src/invoice/attention.ts';
@@ -134,6 +134,45 @@ await t('intake: the canonical description is uniform, re-parses to the same dat
   const back = parseIntakeText(text, NOW);
   assert.deepEqual([back.contact, back.services, back.partsPolicy, back.symptoms, back.vehicle!.model], [i.contact, i.services, i.partsPolicy, i.symptoms, 'Tacoma']);
 });
+await t('intake: Markdown-formatted notes and separate Year/Make/Model/VIN/Plate/Mileage lines parse cleanly', () => {
+  const md = `## Customer Information
+- **Name:** Jane Driver
+- **Email:** Jane@Example.com
+- **Phone:** (804) 555-0199
+- **Address:** 450 Broad St, Richmond, VA 23220
+
+## Vehicle Specifications
+- **Year:** 2020
+- **Make:** Honda
+- **Model:** Civic
+- **Engine / Trim:** 2.0L
+- **VIN:** 1HGBH41JXMN109186
+- **License Plate:** VA-1234
+- **Mileage:** 64500
+
+Services: Brake Pads, Oil Change
+Notes / Symptoms:
+Squeaking from front brakes`;
+  const i = parseIntakeText(md, NOW);
+  assert.deepEqual(i.contact, { name: 'Jane Driver', email: 'jane@example.com', phone: '+18045550199' });
+  assert.equal(i.location?.city, 'Richmond');
+  assert.deepEqual([i.vehicle?.year, i.vehicle?.make, i.vehicle?.model, i.vehicle?.engine, i.vehicle?.vin], [2020, 'Honda', 'Civic', '2.0L', '1HGBH41JXMN109186']);
+  assert.deepEqual(i.fields, { license_plate: 'VA-1234', mileage: '64500' });
+  assert.deepEqual(i.services, ['Brake Pads', 'Oil Change']);
+  assert.equal(i.symptoms, 'Squeaking from front brakes');
+});
+await t('resolveJobIntake: recovers contact/vehicle/services from description even when stored intake is partial (e.g. addon VIN scan)', () => {
+  const job = {
+    description: 'Customer: Jane Driver\nEmail: jane@example.com\nPhone: 804-555-0199\nAddress: 450 Broad St, Richmond, VA 23220\nVehicle: 2020 Honda Civic 2.0L\nServices: Brakes',
+    intake: { v: 1 as const, source: 'manual' as const, contact: {}, vehicle: { vin: '1HGBH41JXMN109186' }, fields: { mileage: '64500' }, services: [], partsPolicy: 'unknown' as const, extra: {}, warnings: [] },
+  };
+  const resolved = resolveJobIntake(job, NOW);
+  assert.deepEqual(resolved.contact, { name: 'Jane Driver', email: 'jane@example.com', phone: '+18045550199' });
+  assert.equal(resolved.location?.city, 'Richmond');
+  assert.deepEqual([resolved.vehicle?.year, resolved.vehicle?.make, resolved.vehicle?.model, resolved.vehicle?.vin], [2020, 'Honda', 'Civic', '1HGBH41JXMN109186']);
+  assert.deepEqual(resolved.fields, { mileage: '64500' });
+  assert.deepEqual(resolved.services, ['Brakes']);
+});
 
 // ── prefill & rate adoption ─────────────────────────────────────────────────
 await t('prefill (criteria 8): a posted quote beats Settings and is marked "from website"; no quote falls back; the document is an Estimate', () => {
@@ -164,6 +203,11 @@ await t('prefill: "Refresh from job" updates only fields you have not edited; bi
   const ex = [{ id: 'e1', amount: 100, description: 'Pads', entry_type: 'expense' }, { id: 'e2', amount: 50, description: 'Deposit', entry_type: 'income' }, { id: 'e3', amount: 0, description: 'zero', entry_type: 'expense' }];
   const a = partsFromExpenses(first, ex, 20); const b = partsFromExpenses(a, ex, 20);
   assert.deepEqual(a.partItems.map(p => [p.description, p.unitPrice]), [['Pads', 120]]); assert.equal(b.partItems.length, 1, 'never added twice');
+  // Unsnapshotted invoice (e.g. created by an addon or older draft): refreshFromJob fills blank fields without overwriting user edits.
+  const unsnap = createEmptyInvoice({ customer: { name: '', email: 'kept@example.com', phone: '', address: '' } }, NOW);
+  const freshFull = buildNewInvoice({ job: { id: 'j', client_name: 'Jane Driver', client_email: 'jane@example.com', client_phone: '(804) 555-0199', client_address: '450 Broad St' }, settings: s, now: NOW }).invoice;
+  const filled = refreshFromJob(unsnap, freshFull);
+  assert.deepEqual([filled.invoice.customer.name, filled.invoice.customer.email, filled.invoice.customer.phone, filled.invoice.customer.address], ['Jane Driver', 'kept@example.com', '(804) 555-0199', '450 Broad St']);
 });
 
 // ── estimate → final ────────────────────────────────────────────────────────
@@ -331,6 +375,38 @@ await t('dashboard: a job badge shows its latest document and money state; the a
   assert.deepEqual(items.map(i => [i.kind, i.recordId]), [['overdue', 'od'], ['agent-final', 'ag'], ['review-estimate', 'est']], 'ordered by urgency');
   assert.ok(items[0].detail.includes('was due 2026-11-18') && items[1].detail.includes('finalized by an agent') && items[2].detail.includes('drafted automatically'));
   assert.deepEqual(attentionItems([], titles, today), []);
+});
+
+await t('paid invoice renders as a Receipt with no payment links in sheet, PDF, or email', () => {
+  const s = settings({
+    shop: { name: 'Future Auto', phone: '555-0100' },
+    payments: { paypal: { enabled: true, label: 'PayPal', handle: 'futureauto', note: '' }, cash: { enabled: true, label: 'Cash', handle: '', note: '' } },
+  });
+  const base = confirmEstimate(estimate(), { by: 'human' }, 'ok', { now: NOW });
+  const paid = recordPayment(base, { id: 'p1', method: 'cash', amount: calculateTotals(base).grandTotal, date: '2026-11-10' }, { mode: 'exclude' }).invoice;
+  assert.equal(paid.meta.status, 'Paid');
+  assert.deepEqual(payInfo(paid, s), { options: [], boxes: [] });
+  const sheet = renderSheet(paid, s);
+  assert.equal(sheet.model.title, 'RECEIPT');
+  assert.equal(sheet.model.meta[0].label, 'Receipt #:');
+  assert.equal(sheet.model.totals[sheet.model.totals.length - 1].label, 'Total Paid:');
+  assert.deepEqual([sheet.payLines, sheet.paymentBoxes], [[], []]);
+  const subj = fillEmailTemplate('{{docTitle}} {{invoice.number}} from {{shop.name}}', paid, s);
+  const body = fillEmailTemplate('Total: {{total}}\n\n{{payOptions}}', paid, s);
+  assert.equal(subj, 'Receipt T-A00001 from Shop');
+  assert.equal(body, 'Total: $110.00');
+  const pdf = renderPdf(paid, s, { now: NOW });
+  assert.equal(pdf.filename, 'receipt-T-A00001.pdf');
+  const pdfStr = Buffer.from(pdf.bytes).toString('latin1');
+  assert.ok(pdfStr.includes('(RECEIPT) Tj') && !pdfStr.includes('paypal.me'));
+});
+
+await t('renderPdf embeds optional job photos as /Im2 XObjects with JOB PHOTOS heading', () => {
+  const s = settings({ shop: { name: 'Future Auto' } });
+  const fakeJpeg = { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 400, height: 300, components: 3 as const };
+  const pdf = renderPdf(estimate(), s, { now: NOW, photos: [{ category: 'after', caption: 'New brake pads', image: fakeJpeg }] });
+  const pdfStr = Buffer.from(pdf.bytes).toString('latin1');
+  assert.ok(pdfStr.includes('/Im2 ') && pdfStr.includes('(JOB PHOTOS) Tj') && pdfStr.includes('AFTER') && pdfStr.includes('New brake pads'));
 });
 
 console.log(`${passed} invoice ge checks passed`);

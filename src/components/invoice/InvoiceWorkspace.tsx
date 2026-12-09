@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Plus, Save, FolderOpen, Download, Upload, Printer, FileDown, Send, BadgeCheck, DollarSign, RefreshCw, Sparkles, RotateCcw, AlertTriangle, Package as PackageIcon } from 'lucide-react';
+import { Plus, Save, FolderOpen, Download, Upload, Printer, FileDown, Send, BadgeCheck, DollarSign, RefreshCw, Sparkles, RotateCcw, AlertTriangle, Package as PackageIcon, Camera } from 'lucide-react';
 import type { Invoice } from '../../invoice/types';
 import { calculateTotals } from '../../invoice/totals';
 import { formatCurrency } from '../../invoice/format';
 import { exportInvoiceJson, importInvoiceJson } from '../../invoice/normalize';
 import { createEmptyInvoice } from '../../invoice/model';
 import { buildNewInvoice, partsFromExpenses, refreshFromJob } from '../../invoice/prefill';
-import { parseIntakeText } from '../../invoice/intake';
+import { resolveJobIntake } from '../../invoice/intake';
 import { applyPackage, automotiveStarter, normalizePackage, packagesFromServices, type ServicePackage } from '../../invoice/packages';
 import { confirmEstimate, reopenAsEstimate } from '../../invoice/review';
 import { applyPending, needsPending } from '../../invoice/pending';
@@ -17,6 +17,7 @@ import { addEvent, geOf, withGe } from '../../invoice/ge';
 import { effectiveRates, defaultSettings, type InvoicingSettings } from '../../invoice/settings';
 import { medianBilledHours, verifyAiLines } from '../../invoice/aiDraft';
 import { renderPdf, renderSheet } from '../../invoice/render';
+import { loadJobPhotos, photoBlobToPdfImage, type LoadedJobPhoto } from '../../invoice/jobPhotos';
 import { addIncomeEntry, downloadBytes, invoicesApi, jobsApi, packagesApi, settingsApi, type InvoiceRecord } from '../../invoice/client';
 import { deterministicUuid } from '../../e2ee/store';
 import type { JobView } from '../../e2ee/store';
@@ -46,6 +47,8 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
   const [flash, setFlash] = useState('');
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<null | 'history' | 'new' | 'review' | 'pay' | 'send' | 'ai' | 'savepkg'>(null);
+  const [jobPhotos, setJobPhotos] = useState<LoadedJobPhoto[]>([]);
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const importRef = useRef<HTMLInputElement>(null);
 
   const say = useCallback((m: string) => { setFlash(m); window.setTimeout(() => setFlash(f => (f === m ? '' : f)), 3500); }, []);
@@ -62,7 +65,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
   }, []);
 
   const job = useMemo(() => jobs.find(j => j.id === current?.jobId) ?? null, [jobs, current]);
-  const intake = useMemo(() => (job ? job.intake ?? parseIntakeText(job.description) : null), [job]);
+  const intake = useMemo(() => (job ? resolveJobIntake(job) : null), [job]);
   const rates = effectiveRates(settings);
   const hourlyRate = Number((invoice.ge?.prefill as any)?.hourlyRate) || (job?.job_rate && job.job_rate > 0 ? job.job_rate : rates.hourlyRate);
 
@@ -70,17 +73,26 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     let inv = r.invoice; const base = json(inv);
     if (r.can_edit && needsPending(inv)) inv = applyPending(inv, s ?? settings); // agent-made documents are finished here (plan C17)
     let autoSet = '';
+    let autoFilled = false;
     if (r.can_edit) { // an existing document with no detail fields yet gets the preset linked to its job number (never replaces a filled box)
       const jb = (jobsNow ?? jobs).find(x => x.id === r.job_id);
-      const auto = autoApplyDetailSet(inv, s ?? settings, [jb?.invoice_number, jb?.invoice_tag], jb ? jb.intake ?? parseIntakeText(jb.description) : null);
+      const jbIntake = jb ? resolveJobIntake(jb) : null;
+      const auto = autoApplyDetailSet(inv, s ?? settings, [jb?.invoice_number, jb?.invoice_tag], jbIntake);
       if (auto.set) { inv = auto.invoice; autoSet = auto.set.name; }
+      if (jb && !inv.customer.name && !inv.customer.phone && !inv.customer.email && !inv.customer.address) {
+        const fresh = buildNewInvoice({ job: jb, intake: jbIntake, settings: s ?? settings, docType: inv.meta.docType }).invoice;
+        const refreshed = refreshFromJob(inv, fresh);
+        if (refreshed.changed.length > 0) { inv = refreshed.invoice; autoFilled = true; }
+      }
     }
     const c: Current = { recordId: r.id, jobId: r.job_id, rev: r.rev, canEdit: r.can_edit };
     let restored = false;
     try { const w = JSON.parse(sessionStorage.getItem(workingKey(c)) || 'null'); if (w && w.saved === base) { inv = w.invoice; restored = true; } } catch { /* ignore */ }
     setCurrent(c); setInvoiceState(inv); setSaved(base); setWarnings([]); setFromWebsite(geOf(inv).origin === 'api-auto' || (inv.ge?.prefill as any)?.rateSource === 'website');
     if (restored) say('Restored your unsaved edits.');
+    else if (autoSet && autoFilled) say(`Filled customer info & applied “${autoSet}” detail fields. Save to keep them.`);
     else if (autoSet) say(`Applied your “${autoSet}” detail fields. Save to keep them.`);
+    else if (autoFilled) say('Filled blank customer fields from the job. Save to keep them.');
   }, [settings, jobs, say]);
 
   const startNew = useCallback(async (forJobId: string, docType: 'estimate' | 'invoice' = 'estimate', ctx?: { j: JobView[]; s: InvoicingSettings }) => {
@@ -89,7 +101,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
       let jobList = ctx?.j ?? jobs; let j = jobList.find(x => x.id === forJobId);
       if (!j) throw new Error('Job not found.');
       if (!j.invoice_number && j.role === 'owner') { await jobsApi.patch(j.id, {}); jobList = await jobsApi.list(); setJobs(jobList); j = jobList.find(x => x.id === forJobId) ?? j; } // assign the job's number first (decision D6)
-      const it = j.intake ?? parseIntakeText(j.description);
+      const it = resolveJobIntake(j);
       const built = buildNewInvoice({ job: j, intake: it, settings: ctx?.s ?? settings, docType });
       const c: Current = { recordId: null, jobId: forJobId, rev: 0, canEdit: j.role === 'owner' };
       let inv = built.invoice; let restored = false;
@@ -121,6 +133,30 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
   }, [invoice, saved, current, dirty]);
   useEffect(() => { const h = (e: BeforeUnloadEvent) => { if (dirty && canEdit) { e.preventDefault(); e.returnValue = ''; } }; window.addEventListener('beforeunload', h); return () => window.removeEventListener('beforeunload', h); }, [dirty, canEdit]);
 
+  // Load encrypted job photos (e.g. captured in GE-Automotive) so they can be included on the invoice/receipt & PDF.
+  useEffect(() => {
+    let alive = true;
+    let loaded: LoadedJobPhoto[] = [];
+    if (!current?.jobId) { setJobPhotos([]); setSelectedPhotoIds([]); return; }
+    loadJobPhotos(current.jobId).then((photos) => {
+      if (!alive) { photos.forEach(p => URL.revokeObjectURL(p.url)); return; }
+      loaded = photos;
+      setJobPhotos(photos);
+      // By default include service photos (before/during/after/diagnostic/general) and leave VIN/plate opt-in
+      setSelectedPhotoIds(photos.filter(p => !['vin', 'plate'].includes(p.category.toLowerCase())).map(p => p.id));
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      loaded.forEach(p => URL.revokeObjectURL(p.url));
+    };
+  }, [current?.jobId]);
+
+  const includedPhotos = useMemo(
+    () => jobPhotos.filter(p => selectedPhotoIds.includes(p.id)).slice(0, 12),
+    [jobPhotos, selectedPhotoIds],
+  );
+  const togglePhoto = (id: string) => setSelectedPhotoIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+
   // ── actions ───────────────────────────────────────────────────────────────
   const persist = useCallback(async (inv: Invoice, c: Current | null = current): Promise<InvoiceRecord | null> => {
     if (!c) return null;
@@ -137,8 +173,20 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
 
   const save = async () => { const r = await persist(invoice); if (r) say('✓ Saved!'); };
 
-  const makePdf = () => renderPdf(invoice, settings);
-  const downloadPdf = () => { const { bytes, filename } = makePdf(); downloadBytes(bytes, filename); };
+  const preparePdf = async () => {
+    const pdfPhotos = (await Promise.all(
+      includedPhotos.map(async (p) => {
+        const image = await photoBlobToPdfImage(p.blob);
+        return image ? { caption: p.caption, category: p.category, image } : null;
+      }),
+    )).filter((x): x is NonNullable<typeof x> => x !== null);
+    return renderPdf(invoice, settings, { photos: pdfPhotos });
+  };
+  const downloadPdf = async () => {
+    setBusy(true);
+    try { const { bytes, filename } = await preparePdf(); downloadBytes(bytes, filename); }
+    finally { setBusy(false); }
+  };
   const exportJson = () => downloadBytes(new TextEncoder().encode(exportInvoiceJson(invoice)), `${invoice.meta.invoiceNumber || 'invoice'}.json`, 'application/json');
   const onImport = async (f: File | undefined) => {
     if (!f) return; if (!current) { setError('Open or create a document for a job first, then import into it.'); return; }
@@ -260,8 +308,40 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
               <div className="space-y-4">
                 <div>
                   <div className="flex items-center justify-between mb-2 no-print"><span className="text-xs font-bold tracking-wide text-gray-400">LIVE PRINTABLE PREVIEW</span></div>
-                  <div id="printable-invoice-area"><InvoiceSheet model={sheet.model} payLines={sheet.payLines} paymentBoxes={sheet.paymentBoxes} /></div>
+                  <div id="printable-invoice-area"><InvoiceSheet model={sheet.model} payLines={sheet.payLines} paymentBoxes={sheet.paymentBoxes} photos={includedPhotos} /></div>
                 </div>
+                {jobPhotos.length > 0 && (
+                  <div className="no-print rounded-2xl border border-white/10 bg-[#1c172d]/60 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <Camera className="w-3.5 h-3.5 text-[#7c3bed]" />
+                        Job Photos on Document ({includedPhotos.length}/{jobPhotos.length})
+                      </span>
+                      <div className="flex gap-1.5">
+                        <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds(jobPhotos.map(p => p.id))}>Include all</Btn>
+                        <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds([])}>None</Btn>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      {jobPhotos.map(p => {
+                        const on = selectedPhotoIds.includes(p.id);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => togglePhoto(p.id)}
+                            className={`relative rounded-xl overflow-hidden border text-left transition-all ${on ? 'border-[#7c3bed] ring-2 ring-[#7c3bed]/40' : 'border-white/10 opacity-50 hover:opacity-80'}`}
+                          >
+                            <img src={p.url} alt={p.caption || p.category} className="w-full h-16 object-cover bg-black/40" />
+                            <div className="px-1.5 py-1 text-[10px] text-gray-200 truncate bg-black/60">
+                              {p.category.toUpperCase()}{p.caption ? ` · ${p.caption}` : ''}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="no-print"><NotesCard invoice={invoice} onChange={setInvoice} readOnly={!canEdit} /></div>
               </div>
             </div>
@@ -277,7 +357,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
         onQuick={async title => { const j = await jobsApi.create({ title }); setJobs(await jobsApi.list()); await startNew(j.id, 'estimate', { j: await jobsApi.list(), s: settings }); }} />}
       {modal === 'review' && <ReviewConfirmModal invoice={invoice} onConfirm={confirm} onClose={() => setModal(null)} />}
       {modal === 'pay' && <RecordPaymentModal invoice={invoice} settings={settings} onRecord={onPayment} onClose={() => setModal(null)} />}
-      {modal === 'send' && <SendInvoiceModal invoice={invoice} settings={settings} onSent={onSent} onClose={() => setModal(null)} />}
+      {modal === 'send' && <SendInvoiceModal invoice={invoice} settings={settings} onSent={onSent} onClose={() => setModal(null)} preparePdf={preparePdf} />}
       {modal === 'ai' && <AiDraftModal invoice={invoice} intake={intake} description={job?.description ?? null} packages={packages} settings={settings} hourlyRate={hourlyRate} medianHours={median} onApply={inv => { setInvoiceState(inv); setModal(null); say('AI draft added. Review each line.'); }} onClose={() => setModal(null)} />}
       {modal === 'savepkg' && <NamePrompt title="Save lines as a package" label="Package name" confirm="Save package" onClose={() => setModal(null)}
         onSubmit={async name => { const pkg = normalizePackage({ id: uid(), name, order: packages.length + 1, labor: invoice.laborItems.map(l => ({ description: l.description, technician: l.technician, hours: l.hours, rate: l.rate === hourlyRate ? null : l.rate })), parts: invoice.partItems.map(p => ({ partNumber: p.partNumber, description: p.description, quantity: p.quantity, unitPrice: p.unitPrice })) }); await savePackages([...packages, pkg]); setModal(null); say('Package saved.'); }} />}

@@ -145,7 +145,8 @@ export function refreshFromJob(current: Invoice, fresh: Invoice): { invoice: Inv
   for (const p of pathsOf(fresh)) {
     if (p.startsWith('details.') && !current.details?.fields.some(f => f.key === p.slice(8))) continue;
     const mine = getPath(current, p), was = snap[p], now = getPath(fresh, p);
-    if (mine === was && mine !== now) { out = setPath(out, p, now); changed.push(p); }
+    const isUneditedBlank = was === undefined && (mine === '' || mine === 0 || mine === undefined);
+    if ((mine === was || isUneditedBlank) && mine !== now) { out = setPath(out, p, now); changed.push(p); }
   }
   // Only refreshed fields get a new baseline; a field the user edited keeps its old one, so it is still recognised as edited next time.
   if (changed.length) out = { ...out, ge: { ...(out.ge || {}), prefill: { ...((out.ge?.prefill as object) || {}), snapshot: { ...snap, ...Object.fromEntries(changed.map(p => [p, getPath(out, p)])) } } } };

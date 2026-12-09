@@ -138,7 +138,7 @@ export interface GeAddonSdk {
     listAssignments: (orgId: string, jobId?: string) => Promise<OrgAssignmentView[]>;
   };
   ai: {
-    getSettings: () => Promise<{ api_key?: string; base_url?: string; model?: string } | null>;
+    getSettings: () => Promise<{ api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;
     ocrTextLocal: (file: File | Blob) => Promise<string>;
   };
   addonFetch: <T = any>(subpath: string, init?: { method?: string; body?: any }) => Promise<T>;

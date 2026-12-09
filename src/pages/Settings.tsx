@@ -1,6 +1,7 @@
 import ReportFigures from '../components/ReportFigures';
 import GoogleServerSync from '../components/GoogleServerSync';
 import { changePassword as changePasswordE2ee } from '../e2ee/auth';
+import { VAULT_TIMEOUT_PRESETS, MAX_VAULT_TIMEOUT_HOURS } from '../e2ee/vaultStorage';
 import SecurityCode from '../components/SecurityCode';
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
@@ -33,7 +34,8 @@ import {
   User,
   Shield,
   Building,
-  Puzzle
+  Puzzle,
+  Clock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -227,7 +229,13 @@ export default function Settings() {
   const [subscriptionTestSuccess, setSubscriptionTestSuccess] = useState(false);
   const [subscriptionTestError, setSubscriptionTestError] = useState('');
 
-  const { token, user, masterKey, isVaultLocked, setMasterKey, login } = useAuth();
+  const { token, user, masterKey, isVaultLocked, vaultTimeoutHours, vaultExpiresAt, setMasterKey, setVaultTimeoutHours, lockVault, login } = useAuth();
+  const [customTimeoutHours, setCustomTimeoutHours] = useState(String(vaultTimeoutHours));
+  const [vaultTimeoutSaved, setVaultTimeoutSaved] = useState(false);
+
+  useEffect(() => {
+    setCustomTimeoutHours(String(vaultTimeoutHours));
+  }, [vaultTimeoutHours]);
 
   useEffect(() => {
     fetchKeys();
@@ -868,6 +876,96 @@ export default function Settings() {
 
                 {/* E2EE Vault Setup (For Legacy Accounts) */}
                 <SecurityCode />
+
+                {/* Vault & Login Session Persistence */}
+                <div className="mb-8 pb-8 border-b border-white/5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-purple-400" />
+                      <h3 className="text-sm font-medium text-gray-300">Vault &amp; Login Session Timeout</h3>
+                    </div>
+                    {!isVaultLocked && masterKey && (
+                      <button
+                        type="button"
+                        onClick={lockVault}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 transition-colors"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        Lock Vault Now
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-400 mb-4 max-w-xl">
+                    Choose how long your unlocked vault persists on this device across reloads, tabs, and installed addons (like GE Automotive). Defaults to 24 hours.
+                  </p>
+
+                  <div className="flex flex-wrap gap-2 mb-4">
+                    {VAULT_TIMEOUT_PRESETS.map((preset) => {
+                      const active = vaultTimeoutHours === preset.hours;
+                      return (
+                        <button
+                          key={preset.hours}
+                          type="button"
+                          onClick={async () => {
+                            await setVaultTimeoutHours(preset.hours);
+                            setVaultTimeoutSaved(true);
+                            setTimeout(() => setVaultTimeoutSaved(false), 2500);
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all ${
+                            active
+                              ? 'bg-[#7c3bed] text-white border-[#7c3bed] shadow-sm shadow-[#7c3bed]/30'
+                              : 'bg-black/20 text-gray-300 border-white/10 hover:bg-white/5'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 max-w-md">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="custom-vault-timeout" className="text-xs text-gray-400">Custom (hours):</label>
+                      <input
+                        id="custom-vault-timeout"
+                        type="number"
+                        min={0}
+                        max={MAX_VAULT_TIMEOUT_HOURS}
+                        step="1"
+                        value={customTimeoutHours}
+                        onChange={(e) => setCustomTimeoutHours(e.target.value)}
+                        className="w-24 bg-black/20 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[#7c3bed]/50"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const parsed = Number(customTimeoutHours);
+                        if (!Number.isFinite(parsed) || parsed < 0) return;
+                        const savedHours = await setVaultTimeoutHours(parsed);
+                        setCustomTimeoutHours(String(savedHours));
+                        setVaultTimeoutSaved(true);
+                        setTimeout(() => setVaultTimeoutSaved(false), 2500);
+                      }}
+                      disabled={Number(customTimeoutHours) === vaultTimeoutHours}
+                      className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium border transition-all disabled:opacity-50 ${
+                        vaultTimeoutSaved
+                          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                          : 'bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border-purple-500/20'
+                      }`}
+                    >
+                      {vaultTimeoutSaved ? <><Check className="w-3.5 h-3.5" /> Saved!</> : <><Save className="w-3.5 h-3.5" /> Apply</>}
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-gray-500 mt-3">
+                    {vaultTimeoutHours === 0
+                      ? 'Current mode: Tab only — vault locks automatically when this tab closes.'
+                      : vaultExpiresAt
+                        ? `Current unlock persists until ${new Date(vaultExpiresAt).toLocaleString()} (max ${MAX_VAULT_TIMEOUT_HOURS}h / 14 days).`
+                        : `Configured for ${vaultTimeoutHours} hour${vaultTimeoutHours === 1 ? '' : 's'} after unlock.`}
+                  </p>
+                </div>
 
                 {/* Password Update Form */}
                 <div>

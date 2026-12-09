@@ -21,6 +21,8 @@ export interface SheetPdfOptions {
   paymentBoxes?: string[];
   paymentReceivedLabel?: string;
   payHeading?: string;
+  /** Optional job photos (e.g. from GE-Automotive) embedded in a 2-column grid after the signature block. */
+  photos?: Array<{ caption?: string; category?: string; image: PdfLogo }>;
   /** Left side of the footer, e.g. "11/9/26, 6:10 PM". */
   generatedAt: string;
   /** Centre of the footer. */
@@ -199,6 +201,38 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
   const dateW = 120, gap = 24;
   page.drawLine(L, y, R - dateW - gap, y, INK, 0.75); page.drawLine(R - dateW, y, R, y, INK, 0.75);
   text(m.signature.customerCaption, L, y - 10, 7.5, { color: MUTED }); text(m.signature.dateCaption, R - dateW, y - 10, 7.5, { color: MUTED });
+  y -= 28;
+
+  // ── Optional Job Photos Grid ────────────────────────────────────────────────
+  const extraImages: Array<{ name: string; image: PdfLogo }> = [];
+  const photos = (o.photos ?? []).slice(0, 12);
+  if (photos.length > 0) {
+    const gapX = 12;
+    const cardW = (CW - gapX) / 2;
+    const imgMaxW = cardW - 12;
+    const imgMaxH = 150;
+    const cardH = imgMaxH + 34;
+    if (y - (24 + cardH) < BOTTOM) newPage();
+    text('JOB PHOTOS', L, y - 9, 9.5, { bold: true, color: INK });
+    y -= 18;
+    for (let i = 0; i < photos.length; i += 2) {
+      ensure(cardH + 10);
+      const rowPhotos = photos.slice(i, i + 2);
+      rowPhotos.forEach((ph, colIdx) => {
+        const imName = `Im${extraImages.length + 2}`;
+        extraImages.push({ name: imName, image: ph.image });
+        const cx = L + colIdx * (cardW + gapX);
+        page.drawRoundRect(cx, y - cardH, cardW, cardH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
+        const fitted = fitInside(ph.image.width, ph.image.height, imgMaxW, imgMaxH);
+        const ix = cx + (cardW - fitted.w) / 2;
+        const iy = y - 8 - imgMaxH + (imgMaxH - fitted.h) / 2;
+        page.drawImage(imName, ix, iy, fitted.w, fitted.h);
+        const label = [ph.category ? ph.category.toUpperCase() : '', ph.caption || ''].filter(Boolean).join(' — ') || 'Job Photo';
+        text(clipOne(label, cardW - 14, 8), cx + 7, y - cardH + 10, 8, { color: SLATE });
+      });
+      y -= cardH + 10;
+    }
+  }
 
   // ── Footer on every page: generated at, app name, page n of N ───────────────
   const brand = o.brand ?? DEFAULT_FOOTER_BRAND;
@@ -209,5 +243,5 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
     p.drawText(`Page ${i + 1} of ${pages.length}`, R, 30, { font: '/F1', size: 7.5, color: MUTED, align: 'right' });
   });
 
-  return assemblePdf(pages, logo);
+  return assemblePdf(pages, logo, extraImages);
 }

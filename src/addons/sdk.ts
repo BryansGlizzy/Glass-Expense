@@ -1,11 +1,12 @@
 import React from 'react';
 import * as C from '../e2ee/crypto';
 import { api, getSession, requireJobKey, invalidate } from '../e2ee/session';
-import { listJobs, getJob, writeJob, getBlob, uuid, type JobBlob, type JobView } from '../e2ee/store';
+import { listJobs, getJob, writeJob, getBlob, uuid, deterministicUuid, type JobBlob, type JobView } from '../e2ee/store';
 import { listOrgs, listOrgMembers, listOrgAssignments, getOrgKey } from '../e2ee/orgs';
+import { loadInvoicingSettings } from '../e2ee/handlers/invoicing';
 import { invoicesApi } from '../invoice/client';
-import { createEmptyInvoice, todayIso } from '../invoice/model';
-import type { JobIntake } from '../invoice/intake';
+import { buildNewInvoice, refreshFromJob } from '../invoice/prefill';
+import { displayPhone, resolveJobIntake, type JobIntake } from '../invoice/intake';
 import type {
   AppRecordScope, AppRecordView, EstimateLineInput, GeAddonSdk, JobAttachmentMeta, JobAttachmentView,
 } from './types';
@@ -45,6 +46,25 @@ async function keyForScope(scopeType: AppRecordScope, scopeId: string): Promise<
   return orgKey;
 }
 
+/** Hydrates an unlocked JobView with intake fields parsed from `description` when `intake` or `client_*` is missing/partial. */
+function hydrateJob(j: JobView): JobView {
+  if (j.locked) return j;
+  const intake = resolveJobIntake(j);
+  const hasIntakeData = !!(
+    j.intake || intake.contact.name || intake.contact.email || intake.contact.phone ||
+    intake.location?.raw || intake.vehicle || intake.services.length || intake.symptoms ||
+    (intake.fields && Object.keys(intake.fields).length > 0)
+  );
+  return {
+    ...j,
+    client_name: j.client_name || intake.contact.name || null,
+    client_email: j.client_email || intake.contact.email || null,
+    client_phone: j.client_phone || (intake.contact.phone ? displayPhone(intake.contact.phone) : null),
+    client_address: j.client_address || intake.location?.raw || null,
+    intake: hasIntakeData ? intake : j.intake,
+  };
+}
+
 export function createAddonSdk(addonId: string): GeAddonSdk {
   const session = getSession();
 
@@ -54,36 +74,40 @@ export function createAddonSdk(addonId: string): GeAddonSdk {
     host: { name: 'GlassExpense', homeUrl: '/dashboard', iconUrl: '/icon-192.png' },
 
     jobs: {
-      list: () => listJobs(),
-      get: (jobId: string) => getJob(jobId),
+      list: async () => (await listJobs()).map(hydrateJob),
+      get: async (jobId: string) => {
+        const j = await getJob(jobId);
+        return j ? hydrateJob(j) : null;
+      },
 
       async updateIntake(jobId, patch) {
         const job = await getJob(jobId);
         if (!job || job.locked) throw new Error('Job not found or locked');
-        const existingIntake: JobIntake = job.intake ?? {
-          v: 1,
-          source: 'manual',
-          contact: {},
-          services: [],
-          partsPolicy: 'unknown',
-          extra: {},
-          warnings: [],
-        };
+        const existingIntake: JobIntake = resolveJobIntake(job);
         const nextIntake: JobIntake = {
           ...existingIntake,
           v: 1,
           vehicle: { ...(existingIntake.vehicle ?? {}), ...(patch.vehicle ?? {}) },
           fields: { ...(existingIntake.fields ?? {}), ...(patch.fields ?? {}) },
         };
-        const nextBlob: JobBlob = { ...jobBlobOf(job), intake: nextIntake };
+        const nextBlob: JobBlob = {
+          ...jobBlobOf(job),
+          client_name: job.client_name || nextIntake.contact.name || null,
+          client_email: job.client_email || nextIntake.contact.email || null,
+          client_phone: job.client_phone || nextIntake.contact.phone || null,
+          client_address: job.client_address || nextIntake.location?.raw || null,
+          intake: nextIntake,
+        };
         await writeJob(jobId, nextBlob, { start_date: job.start_date, end_date: job.end_date });
         invalidate('jobs');
-        return getJob(jobId);
+        const updated = await getJob(jobId);
+        return updated ? hydrateJob(updated) : null;
       },
 
       async appendEstimateItems(jobId: string, items: EstimateLineInput[]) {
         if (!items.length) throw new Error('At least one line item is required');
-        const all = await invoicesApi.list();
+        const [all, job, settings] = await Promise.all([invoicesApi.list(), getJob(jobId), loadInvoicingSettings()]);
+        const intake = job ? resolveJobIntake(job) : null;
         const draft = all.find(r => r.job_id === jobId && r.invoice.meta?.docType === 'estimate');
         const addedLabor = items
           .filter(it => it.kind === 'labor')
@@ -105,33 +129,28 @@ export function createAddonSdk(addonId: string): GeAddonSdk {
           }));
 
         if (draft) {
+          let baseInv = draft.invoice;
+          if (job) {
+            const fresh = buildNewInvoice({ job, intake, settings, docType: 'estimate' }).invoice;
+            baseInv = refreshFromJob(baseInv, fresh).invoice;
+          }
           const updated = {
-            ...draft.invoice,
-            laborItems: [...(draft.invoice.laborItems || []), ...addedLabor],
-            partItems: [...(draft.invoice.partItems || []), ...addedParts],
+            ...baseInv,
+            laborItems: [...(baseInv.laborItems || []), ...addedLabor],
+            partItems: [...(baseInv.partItems || []), ...addedParts],
           };
           await invoicesApi.update(draft.id, updated, draft.rev);
           return { invoiceId: draft.id };
         }
 
-        const job = await getJob(jobId);
-        const inv = createEmptyInvoice({
-          meta: {
-            docType: 'estimate',
-            status: 'Estimate',
-            date: todayIso(),
-            invoiceNumber: job?.invoice_number || '',
-          },
-          customer: {
-            name: job?.client_name || '',
-            email: job?.client_email || '',
-            phone: job?.client_phone || '',
-            address: job?.client_address || '',
-          },
-          laborItems: addedLabor,
-          partItems: addedParts,
-        });
-        const created = await invoicesApi.create(jobId, inv);
+        const built = buildNewInvoice({ job, intake, settings, docType: 'estimate' }).invoice;
+        const inv = {
+          ...built,
+          laborItems: [...built.laborItems, ...addedLabor],
+          partItems: [...built.partItems, ...addedParts],
+        };
+        const estId = await deterministicUuid(`estimate|${jobId}`);
+        const created = await invoicesApi.create(jobId, inv, estId);
         return { invoiceId: created.id };
       },
     },
@@ -307,20 +326,19 @@ export function createAddonSdk(addonId: string): GeAddonSdk {
           api_key: s.ai_api_key || s.api_key || '',
           base_url: s.ai_base_url || s.base_url || 'https://api.openai.com/v1',
           model: s.ai_model || s.model || 'gpt-4o-mini',
+          use_on_device_ai: Boolean(s.use_on_device_ai),
         };
       },
       async ocrTextLocal(file: File | Blob) {
-        const Tesseract = await import('tesseract.js');
-        const worker = await Tesseract.createWorker('eng', 1, {
-          workerPath: '/vendor/tesseract/worker.min.js',
-          corePath: '/vendor/tesseract/tesseract-core-simd.wasm.js',
-          langPath: '/vendor/tesseract',
-        });
+        const { getOcrPipeline } = await import('../utils/ocr');
+        const worker = await getOcrPipeline();
+        if (!worker) throw new Error('Failed to initialize local Tesseract OCR worker.');
+        const url = URL.createObjectURL(file);
         try {
-          const res = await worker.recognize(file);
+          const res = await worker.recognize(url);
           return res?.data?.text || '';
         } finally {
-          await worker.terminate();
+          URL.revokeObjectURL(url);
         }
       },
     },

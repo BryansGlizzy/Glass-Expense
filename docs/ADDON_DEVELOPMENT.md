@@ -89,12 +89,12 @@ export function App({ sdk, addon, subpath }) {
 
 ### What `sdk` (`GeAddonSdk`) gives you (all E2EE-native)
 - `sdk.host` — `{ name: 'GlassExpense', homeUrl: '/dashboard', iconUrl: '/icon-192.png' }` (use for the standard "Back to GlassExpense" header button below).
-- `sdk.jobs.list()` / `sdk.jobs.get(jobId)` / `sdk.jobs.updateIntake(jobId, { vehicle, fields })` / `sdk.jobs.appendEstimateItems(jobId, items)`
-- `sdk.attachments.list(jobId)` / `upload(jobId, file, opts)` / `downloadBlobUrl(jobId, att)` / `remove(jobId, attId)`
+- `sdk.jobs.list()` / `sdk.jobs.get(jobId)` / `sdk.jobs.updateIntake(jobId, { vehicle, fields })` / `sdk.jobs.appendEstimateItems(jobId, items)` — `list()`/`get()` automatically hydrate unlocked jobs via `resolveJobIntake()` (so notes-only and partially-structured jobs still expose customer, address, vehicle, services, and symptoms), `updateIntake()` preserves existing/parsed intake fields and backfills `client_*`, and `appendEstimateItems()` uses `buildNewInvoice()` with the user's invoicing settings and deterministic estimate ID.
+- `sdk.attachments.list(jobId)` / `upload(jobId, file, opts)` / `downloadBlobUrl(jobId, att)` / `remove(jobId, attId)` — image attachments uploaded here are also automatically surfaced in GlassExpense's Invoicing 2.0 workspace so users can include them on previews, prints, and PDFs.
 - `sdk.records.list(scopeType, scopeId, recordType?)` / `put({ scopeType, scopeId, recordType, data })` / `remove(id)` — stores encrypted JSON in `app_records` under `jobKey` (`job`), `orgKey` (`org`), or `udk` (`user`).
 - `sdk.expenses.create(jobId, { amount, description, entry_type, date, receiptFile })`
 - `sdk.orgs.list()` / `listMembers(orgId)` / `listAssignments(orgId, jobId?)`
-- `sdk.ai.getSettings()` / `sdk.ai.ocrTextLocal(file)` — access the user's BYOK AI profile from their encrypted vault and GlassExpense's bundled on-device `tesseract.js` worker.
+- `sdk.ai.getSettings()` / `sdk.ai.ocrTextLocal(file)` — access the user's BYOK AI profile (including `use_on_device_ai`, which addons must respect before calling cloud AI) and GlassExpense's shared self-hosted `tesseract.js` worker (`/vendor/tesseract/core` + `/vendor/tesseract/lang`).
 - `sdk.addonFetch(subpath, { method, body })` — authenticated calls to your optional server router at `/api/addons/<id>/<subpath>`.
 
 ### Standard Navigation Convention: "Back to GlassExpense" Header Button
@@ -173,5 +173,12 @@ GlassExpense handles standalone subpath PWA installation **dynamically for every
 - **Set a concise `shortName` (≤ 12 characters):** Used as `apple-mobile-web-app-title` and the Home Screen label under the icon (e.g. `"GE Auto"`).
 - **Set `pwa.themeColor` and `pwa.backgroundColor`:** Controls the mobile status bar and splash screen background.
 - **Include `assets/` in release tarballs:** Make sure your packaging command includes `assets/` alongside `ge-addon.json` and `dist/` (`tar -czf my-addon.tar.gz ge-addon.json dist/ assets/`). Only paths under `dist/client/` and `assets/` are served publicly at `/addons/<id>/*`.
+
+### Production Pitfalls to Avoid in Standalone Addon PWAs
+1. **Never call `window.open(blobUrl, '_blank')` after an `await`:** iOS Safari and standalone PWAs silently block popups triggered asynchronously (e.g., after decrypting a receipt or photo). Always render decrypted blobs in an in-app lightbox/modal with explicit user-tapped **Save** (`download`) and **Open** (`target="_blank"`) links.
+2. **Always use `sdk.ai.ocrTextLocal(file)` instead of bundling or configuring `tesseract.js` directly:** GlassExpense self-hosts the WASM core at `/vendor/tesseract/core` and gzipped language data at `/vendor/tesseract/lang`. Resize large mobile camera captures to JPEG (≤ 1600px) before passing them to `ocrTextLocal()`, and check `sdk.ai.getSettings()?.use_on_device_ai` so local-only users never hit cloud vision endpoints.
+3. **Never create bare estimates or overwrite `job.intake` with empty objects:** Always go through `sdk.jobs.updateIntake()` and `sdk.jobs.appendEstimateItems()`, which preserve parsed notes (`resolveJobIntake`) and apply the user's Invoicing 2.0 settings (shop profile, fees, detail presets, terms).
+4. **Vault persistence across PWA hops:** GlassExpense persists the unlocked vault key across tabs and standalone addon launches for a user-configurable duration (default **24 hours**, adjustable in **Settings → User Account → Vault & Login Session Timeout**). Addons do not need to manage vault keys or re-prompt for passwords.
+5. **Geolocation & reverse geocoding:** Use `navigator.geolocation.getCurrentPosition(..., { enableHighAccuracy: false })` for fast approximate self-location, and proxy reverse geocoding through your addon's server router (`/api/addons/<id>/*`) so GlassExpense's strict `connect-src 'self'` CSP remains intact.
 
 See a complete minimal working example in [`docs/examples/hello-addon/`](./examples/hello-addon/).

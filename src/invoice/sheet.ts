@@ -47,16 +47,18 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
   const notes = inv.notes || {};
   const docType: DocType = meta.docType === 'estimate' ? 'estimate' : 'invoice';
   const status = String(meta.status || 'Draft');
+  const isPaidReceipt = docType === 'invoice' && status === 'Paid';
 
   const money = (n: unknown) => formatCurrency(n);
   const discountText = totals.discountAmount > 0 ? `-${money(totals.discountAmount)}` : money(0);
   const ymm = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ');
   const terms = notes.termsAndConditions || L.termsEmpty;
   const dynamicFees = Array.isArray(inv.fees);
+  const grandTotalLabel = isPaidReceipt && L.totals.grandTotal === 'Total Due:' ? 'Total Paid:' : L.totals.grandTotal;
 
   return {
     docType,
-    title: L.docTitle[docType],
+    title: isPaidReceipt ? 'RECEIPT' : L.docTitle[docType],
     shop: {
       name: shop.name || '',
       address: shop.address || '',
@@ -66,9 +68,9 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
     },
     status: { value: status, badgeText: statusLabel(status, docType).toUpperCase(), cssClass: `badge-${status.toLowerCase()}` },
     meta: [
-      { label: fill(L.numberLabel, { doc: L.docName[docType] }), value: meta.invoiceNumber || L.numberFallback, mono: true },
+      { label: fill(L.numberLabel, { doc: isPaidReceipt ? 'Receipt' : L.docName[docType] }), value: meta.invoiceNumber || L.numberFallback, mono: true },
       { label: L.dateLabel, value: meta.date || L.blank },
-      { label: L.dueLabel[docType], value: meta.dueDate || L.blank },
+      ...(!isPaidReceipt ? [{ label: L.dueLabel[docType], value: meta.dueDate || L.blank }] : []),
     ],
     customer: {
       heading: L.customerHeading,
@@ -133,7 +135,7 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
           ...(totals.discountAmount > 0 ? [{ key: 'discount', label: L.totals.discount, value: discountText }] : []),
           ...(totals.fees ?? []).map(f => ({ key: `fee:${f.id}`, label: `${f.label}:`, value: money(f.amount) })),
           ...(asNumber(settings.taxRate) > 0 || totals.taxAmount > 0 ? [{ key: 'tax', label: fill(L.totals.tax, { rate: `${settings.taxRate ?? 0}%` }), value: money(totals.taxAmount) }] : []),
-          { key: 'grand', label: L.totals.grandTotal, value: money(totals.grandTotal), grand: true },
+          { key: 'grand', label: grandTotalLabel, value: money(totals.grandTotal), grand: true },
         ] as SheetTotalsLine[])
       // Every fee row is listed, including $0.00, unless the optional rounding mode (meta.layout 2) with hideZeroRows is on.
       : ([
@@ -146,7 +148,7 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
           { key: 'travel', label: L.totals.travel, value: money(totals.travelFee) },
           { key: 'misc', label: L.totals.misc, value: money(totals.miscFee) },
           { key: 'tax', label: fill(L.totals.tax, { rate: `${settings.taxRate ?? 0}%` }), value: money(totals.taxAmount) },
-          { key: 'grand', label: L.totals.grandTotal, value: money(totals.grandTotal), grand: true },
+          { key: 'grand', label: grandTotalLabel, value: money(totals.grandTotal), grand: true },
         ] as SheetTotalsLine[]).filter(l => !(meta.layout === 2 && opts.hideZeroRows && ['discount', 'supplies', 'hazmat', 'travel', 'misc', 'tax'].includes(l.key) && /^-?\$0\.00$/.test(l.value))),
     signature: { text: L.signatureText[docType], customerCaption: L.signatureCustomer, dateCaption: L.signatureDate },
   };

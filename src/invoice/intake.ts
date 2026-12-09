@@ -98,13 +98,35 @@ export function parseVehicleLine(raw: string): NonNullable<JobIntake['vehicle']>
 
 // ── Text grammar (docs/DOCUMENTATION.md §13.7) ────────────────────────
 const ALIASES: Record<string, string> = {
-  customer: 'name', name: 'name', 'customer name': 'name', email: 'email', 'e-mail': 'email', phone: 'phone', tel: 'phone', mobile: 'phone', cell: 'phone',
-  address: 'address', location: 'address', vehicle: 'vehicle', services: 'services', service: 'services', inspection: 'inspection',
-  'preferred dates': 'dates', 'preferred date': 'dates', dates: 'dates', 'preferred time': 'time', time: 'time',
+  customer: 'name', name: 'name', 'customer name': 'name', client: 'name', 'client name': 'name',
+  email: 'email', 'e-mail': 'email', 'email address': 'email', 'e-mail address': 'email',
+  phone: 'phone', 'phone number': 'phone', tel: 'phone', telephone: 'phone', mobile: 'phone', cell: 'phone', 'contact phone': 'phone',
+  address: 'address', 'service address': 'address', 'street address': 'address', location: 'address',
+  vehicle: 'vehicle', services: 'services', service: 'services',
+  inspection: 'inspection', parts: 'inspection', 'parts policy': 'inspection', 'parts & inspection': 'inspection', 'parts preference': 'inspection',
+  'preferred dates': 'dates', 'preferred date': 'dates', dates: 'dates',
+  'preferred time': 'time', 'preferred time window': 'time', 'time window': 'time', time: 'time',
   'notes/symptoms': 'symptoms', notes: 'symptoms', symptoms: 'symptoms', 'notes / symptoms': 'symptoms',
+  year: 'vehicle_year', 'vehicle year': 'vehicle_year',
+  make: 'vehicle_make', 'vehicle make': 'vehicle_make',
+  model: 'vehicle_model', 'vehicle model': 'vehicle_model',
+  engine: 'vehicle_engine', 'engine / trim': 'vehicle_engine', 'engine/trim': 'vehicle_engine', trim: 'vehicle_engine',
+  vin: 'vehicle_vin',
+  'license plate': 'field_license_plate', plate: 'field_license_plate',
+  mileage: 'field_mileage', odometer: 'field_mileage',
 };
-const LABEL_RE = /^([A-Za-z][A-Za-z /_-]{0,31}):\s?(.*)$/;
+const LABEL_RE = /^([A-Za-z][A-Za-z &/_-]{0,31}):\s?(.*)$/;
 const ADDRESS_LINE = /^\d+\s+\S|^[^,]+,\s*[A-Za-z]{2}\s*\d{5}(-\d{4})?$/;
+
+/** Strips leading markdown list bullets and bold/italic wrappers around a `Label: value` line so forms using Markdown still parse cleanly. */
+function cleanLabelLine(line: string): string {
+  const noBullet = line.replace(/^(?:[-*•]\s+)/, '').trim();
+  const boldColonInside = /^\*\*([^*]+?):\*\*\s*(.*)$/.exec(noBullet);
+  if (boldColonInside) return `${boldColonInside[1].trim()}: ${boldColonInside[2].trim()}`;
+  const boldColonOutside = /^\*\*([^*]+?)\*\*:\s*(.*)$/.exec(noBullet);
+  if (boldColonOutside) return `${boldColonOutside[1].trim()}: ${boldColonOutside[2].trim()}`;
+  return noBullet;
+}
 
 export function partsPolicyFrom(text: string): JobIntake['partsPolicy'] {
   if (/own[\s-]*parts|provide.*(parts|hardware)|bring.*parts|supply.*parts/i.test(text)) return 'own-parts';
@@ -119,6 +141,8 @@ export function normalizeServices(list: string[]): string[] {
   return out.slice(0, 20);
 }
 
+const isPlaceholder = (v?: string) => !v || /^(n\/a|none|unknown|not specified|-+|—)$/i.test(v.trim());
+
 /** Parses the human-readable description a website (or a person) wrote. Only text before the first `###` is read. */
 export function parseIntakeText(description: string | null | undefined, now: Date = new Date()): JobIntake {
   const intake = emptyIntake('manual');
@@ -130,7 +154,9 @@ export function parseIntakeText(description: string | null | undefined, now: Dat
   for (const lineRaw of head.split(/\r?\n/)) {
     const line = lineRaw.trim();
     if (!line) { if (last === 'symptoms') fields.symptoms = (fields.symptoms || '') + '\n'; continue; }
-    const m = LABEL_RE.exec(line);
+    if (last !== 'symptoms' && (/^#{1,2}\s+/.test(line) || /^[-*_]{3,}$/.test(line))) { last = null; continue; }
+    const cleaned = cleanLabelLine(line);
+    const m = LABEL_RE.exec(cleaned);
     const key = m ? ALIASES[m[1].trim().toLowerCase()] : undefined;
     if (m && key) { fields[key] = (fields[key] ? fields[key] + '\n' : '') + m[2].trim(); last = key; continue; }
     // Inside the free-text symptoms block only a KNOWN label ends it; anything else ("rate: 9999", "Note: x") is part of the customer's text.
@@ -141,11 +167,36 @@ export function parseIntakeText(description: string | null | undefined, now: Dat
     if (last && last !== 'address' && fields[last] !== undefined) fields[last] += ' ' + line; else intake.extra[`line${Object.keys(intake.extra).length + 1}`] = clip(line, 500);
   }
   if (addressFromBare && !fields.address) fields.address = addressFromBare;
-  return finishIntake(intake, {
-    name: fields.name, email: fields.email, phone: fields.phone, address: fields.address, vehicle: fields.vehicle,
+
+  let vehicle: RawFields['vehicle'] = fields.vehicle;
+  const hasSeparateVehicle = !isPlaceholder(fields.vehicle_year) || !isPlaceholder(fields.vehicle_make) || !isPlaceholder(fields.vehicle_model) || !isPlaceholder(fields.vehicle_engine) || !isPlaceholder(fields.vehicle_vin);
+  if (hasSeparateVehicle) {
+    const baseV: NonNullable<JobIntake['vehicle']> = typeof vehicle === 'string' && vehicle.trim() ? parseVehicleLine(clip(vehicle, 200)) : {};
+    if (!baseV.year && !isPlaceholder(fields.vehicle_year)) {
+      const y = Number(fields.vehicle_year.trim());
+      if (Number.isInteger(y) && y >= 1900 && y <= thisYear() + 2) baseV.year = y;
+    }
+    if (!baseV.make && !isPlaceholder(fields.vehicle_make)) {
+      const mk = clip(fields.vehicle_make, 60);
+      baseV.make = MAKE_BY_KEY.get(mk.toLowerCase()) || mk;
+    }
+    if (!baseV.model && !isPlaceholder(fields.vehicle_model)) baseV.model = clip(fields.vehicle_model, 80);
+    if (!baseV.engine && !isPlaceholder(fields.vehicle_engine)) baseV.engine = clip(fields.vehicle_engine, 100);
+    if (!baseV.vin && !isPlaceholder(fields.vehicle_vin)) baseV.vin = clip(fields.vehicle_vin, 17).toUpperCase();
+    vehicle = baseV;
+  }
+
+  const out = finishIntake(intake, {
+    name: fields.name, email: fields.email, phone: fields.phone, address: fields.address, vehicle,
     services: fields.services ? fields.services.split(/[,;]/) : [], inspection: fields.inspection, symptoms: (fields.symptoms || '').trim(),
     dates: fields.dates, time: fields.time,
   }, now);
+
+  const extraFields: Record<string, string> = {};
+  if (!isPlaceholder(fields.field_license_plate)) extraFields.license_plate = clip(fields.field_license_plate, 40).toUpperCase();
+  if (!isPlaceholder(fields.field_mileage)) extraFields.mileage = clip(fields.field_mileage, 40);
+  if (Object.keys(extraFields).length) out.fields = { ...(out.fields ?? {}), ...extraFields };
+  return out;
 }
 
 export const emptyIntake = (source: JobIntake['source']): JobIntake => ({ v: 1, source, contact: {}, services: [], partsPolicy: 'unknown', extra: {}, warnings: [] });
@@ -273,4 +324,84 @@ export function canonicalDescription(i: JobIntake): string {
     i.symptoms && `Notes/Symptoms:\n${i.symptoms}`,
   ].filter(Boolean) as string[];
   return lines.join('\n');
+}
+
+export interface IntakeJobSource {
+  description?: string | null;
+  intake?: JobIntake | null;
+  client_name?: string | null;
+  client_email?: string | null;
+  client_phone?: string | null;
+  client_address?: string | null;
+}
+
+/**
+ * Resolves a complete `JobIntake` for a job by combining its stored `job.intake` with any missing fields parsed from
+ * `job.description` and top-level `job.client_*` fields. Stored `job.intake` values always win; parsed values only fill blanks.
+ * This ensures jobs created with text-only notes — or jobs whose `intake` was partially created by an addon (e.g. VIN scan) —
+ * still auto-populate customer, address, vehicle, services and symptoms in Invoicing 2.0 and addons.
+ */
+export function resolveJobIntake(job: IntakeJobSource | null | undefined, now: Date = new Date()): JobIntake {
+  const stored = job?.intake ?? null;
+  const parsed = job?.description ? parseIntakeText(job.description, now) : emptyIntake('manual');
+  if (!stored) {
+    const contact = {
+      name: parsed.contact.name || normalizeName(job?.client_name) || undefined,
+      email: parsed.contact.email || normalizeEmail(job?.client_email) || undefined,
+      phone: parsed.contact.phone || normalizePhone(job?.client_phone) || undefined,
+    };
+    const location = parsed.location ?? (job?.client_address?.trim() ? parseAddress(clip(job.client_address, 500)) : undefined);
+    const warnings = parsed.warnings.filter(w =>
+      !(w.code === 'phone_missing' && contact.phone) && !(w.code === 'email_missing' && contact.email)
+    );
+    return { ...parsed, contact, ...(location ? { location } : {}), warnings };
+  }
+
+  const contact = {
+    name: stored.contact?.name || parsed.contact.name || normalizeName(job?.client_name) || undefined,
+    email: stored.contact?.email || parsed.contact.email || normalizeEmail(job?.client_email) || undefined,
+    phone: stored.contact?.phone || parsed.contact.phone || normalizePhone(job?.client_phone) || undefined,
+  };
+  const location = stored.location ?? parsed.location ?? (job?.client_address?.trim() ? parseAddress(clip(job.client_address, 500)) : undefined);
+  const mergedVehicle = (stored.vehicle || parsed.vehicle)
+    ? {
+        ...(parsed.vehicle ?? {}),
+        ...(stored.vehicle ?? {}),
+        year: stored.vehicle?.year ?? parsed.vehicle?.year,
+        make: stored.vehicle?.make || parsed.vehicle?.make,
+        model: stored.vehicle?.model || parsed.vehicle?.model,
+        engine: stored.vehicle?.engine || parsed.vehicle?.engine,
+        vin: stored.vehicle?.vin || parsed.vehicle?.vin,
+        raw: stored.vehicle?.raw || parsed.vehicle?.raw,
+      }
+    : undefined;
+  const mergedFields = (parsed.fields || stored.fields)
+    ? { ...(parsed.fields ?? {}), ...(stored.fields ?? {}) }
+    : undefined;
+  const mergedPreferred = (stored.preferred || parsed.preferred)
+    ? {
+        start: stored.preferred?.start || parsed.preferred?.start,
+        end: stored.preferred?.end || parsed.preferred?.end,
+        window: stored.preferred?.window || parsed.preferred?.window,
+      }
+    : undefined;
+  const baseWarnings = stored.warnings?.length ? stored.warnings : parsed.warnings;
+  const warnings = baseWarnings.filter(w =>
+    !(w.code === 'phone_missing' && contact.phone) && !(w.code === 'email_missing' && contact.email)
+  );
+
+  return {
+    ...stored,
+    v: 1,
+    contact,
+    ...(location ? { location } : {}),
+    ...(mergedVehicle ? { vehicle: mergedVehicle } : {}),
+    ...(mergedFields && Object.keys(mergedFields).length ? { fields: mergedFields } : {}),
+    services: stored.services?.length ? stored.services : parsed.services,
+    partsPolicy: stored.partsPolicy && stored.partsPolicy !== 'unknown' ? stored.partsPolicy : parsed.partsPolicy,
+    symptoms: stored.symptoms || parsed.symptoms,
+    ...(mergedPreferred && (mergedPreferred.start || mergedPreferred.end || mergedPreferred.window) ? { preferred: mergedPreferred } : {}),
+    extra: { ...(parsed.extra ?? {}), ...(stored.extra ?? {}) },
+    warnings,
+  };
 }

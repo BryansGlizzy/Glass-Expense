@@ -17,9 +17,13 @@ export function withShop(invoice: Invoice, s: InvoicingSettings): Invoice {
 
 /** Everything that turns an invoice + the user's settings into the three things people see: the sheet, the PDF and the e-mail. Pure. */
 
-/** Payment instructions for FINAL invoices only, for the balance still due. */
+/** True when a final invoice is already marked Paid — rendered and e-mailed as a Receipt with no payment links. */
+export const isPaidInvoice = (invoice: Invoice): boolean =>
+  invoice.meta.docType === 'invoice' && invoice.meta.status === 'Paid';
+
+/** Payment instructions for UNPAID FINAL invoices only, for the balance still due. */
 export function payInfo(invoice: Invoice, s: InvoicingSettings): { options: PayOption[]; boxes: string[] } {
-  if (invoice.meta.docType !== 'invoice') return { options: [], boxes: [] };
+  if (invoice.meta.docType !== 'invoice' || isPaidInvoice(invoice)) return { options: [], boxes: [] };
   const balance = summarizePayments(invoice).balance;
   return { options: payOptions(s, invoice.meta.invoiceNumber, balance), boxes: Object.values(s.payments).filter(m => m.enabled).map(m => m.label) };
 }
@@ -36,11 +40,16 @@ export function footerStamp(now: Date = new Date()): string {
 }
 
 /** The downloaded / e-mailed PDF is drawn from the same sheet model as the preview and the print view, so all three match. */
-export function renderPdf(rawInvoice: Invoice, s: InvoicingSettings, opts: { now?: Date } = {}): { bytes: Uint8Array; filename: string } {
+export function renderPdf(
+  rawInvoice: Invoice,
+  s: InvoicingSettings,
+  opts: { now?: Date; photos?: Array<{ caption?: string; category?: string; image: NonNullable<ReturnType<typeof decodeLogo>> }> } = {},
+): { bytes: Uint8Array; filename: string } {
   const invoice = withShop(rawInvoice, s);
   const { model, payLines, paymentBoxes } = renderSheet(rawInvoice, s);
-  const bytes = generateSheetPdf(model, { logo: decodeLogo(s.shop.logo), payLines, paymentBoxes, generatedAt: footerStamp(opts.now) });
-  return { bytes, filename: pdfFilename(invoice).replace(/^invoice-/, invoice.meta.docType === 'estimate' ? 'estimate-' : 'invoice-') };
+  const bytes = generateSheetPdf(model, { logo: decodeLogo(s.shop.logo), payLines, paymentBoxes, photos: opts.photos, generatedAt: footerStamp(opts.now) });
+  const prefix = invoice.meta.docType === 'estimate' ? 'estimate-' : isPaidInvoice(invoice) ? 'receipt-' : 'invoice-';
+  return { bytes, filename: pdfFilename(invoice).replace(/^invoice-/, prefix) };
 }
 
 export function renderSheet(rawInvoice: Invoice, s: InvoicingSettings): { model: SheetModel; payLines: Array<{ text: string; url?: string }>; paymentBoxes: string[] } {
@@ -49,12 +58,12 @@ export function renderSheet(rawInvoice: Invoice, s: InvoicingSettings): { model:
   return { model: buildSheetModel(invoice, calculateTotals(invoice), sheetLabelsFor(s), { logo: s.shop.logo }), payLines: pay.options.map(o => ({ text: o.text, url: o.url })), paymentBoxes: pay.boxes };
 }
 
-const docTitle = (i: Invoice) => (i.meta.docType === 'estimate' ? 'Estimate' : 'Invoice');
+const docTitle = (i: Invoice) => (i.meta.docType === 'estimate' ? 'Estimate' : isPaidInvoice(i) ? 'Receipt' : 'Invoice');
 
 /** Fills `{{docTitle}} {{invoice.number}} {{shop.name}} {{shop.phone}} {{customer.name}} {{customer.firstName}} {{total}} {{payOptions}}`. Unknown placeholders stay. */
 export function fillEmailTemplate(tpl: string, invoice: Invoice, s: InvoicingSettings): string {
   const total = calculateTotals(invoice).grandTotal;
-  const due = invoice.meta.docType === 'invoice' ? summarizePayments(invoice).balance : total;
+  const due = invoice.meta.docType === 'invoice' && !isPaidInvoice(invoice) ? summarizePayments(invoice).balance : total;
   const vars: Record<string, string> = {
     docTitle: docTitle(invoice), 'invoice.number': invoice.meta.invoiceNumber, 'shop.name': invoice.shop.name || s.shop.name, 'shop.phone': invoice.shop.phone || s.shop.phone,
     'customer.name': invoice.customer.name, 'customer.firstName': invoice.customer.name.trim().split(/\s+/)[0] || 'there', total: formatCurrency(due),

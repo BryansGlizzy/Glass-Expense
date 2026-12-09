@@ -9,7 +9,9 @@ export const PRINT_BRAND = 'GlassExpense - Your Transparent Expense Tracker';
  * The live preview sheet. It only RENDERS the `SheetModel` (src/invoice/sheet.ts), which carries every string and number; all values are
  * placed as React text children, so hostile content (joined jobs, imports, agents) can never become markup. No `dangerouslySetInnerHTML`.
  */
-export function InvoiceSheet({ model, payLines = [], paymentBoxes = [] }: { model: SheetModel; payLines?: Array<{ text: string; url?: string }>; paymentBoxes?: string[] }) {
+export interface SheetPhoto { id: string; url: string; caption?: string; category?: string }
+
+export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos = [] }: { model: SheetModel; payLines?: Array<{ text: string; url?: string }>; paymentBoxes?: string[]; photos?: SheetPhoto[] }) {
   const m = model;
   // Print footer (date/time + app name). The page margins are 0 so the browser adds no URL/title/date of its own; this one is ours. The time is taken
   // when the print dialog opens, so it is the moment of printing.
@@ -71,6 +73,20 @@ export function InvoiceSheet({ model, payLines = [], paymentBoxes = [] }: { mode
           {m.signature.text && <div className="sh-disc">{m.signature.text}</div>}
           <div className="sh-sigs"><div className="sh-sig"><div className="sh-line-sig" /><div className="sh-cap">{m.signature.customerCaption}</div></div><div className="sh-sig d"><div className="sh-line-sig" /><div className="sh-cap">{m.signature.dateCaption}</div></div></div>
         </div>
+
+        {photos.length > 0 && (
+          <div className="sh-photos">
+            <div className="sh-heading">Job Photos</div>
+            <div className="sh-photo-grid">
+              {photos.slice(0, 12).map(p => (
+                <figure key={p.id} className="sh-photo-card">
+                  <img src={p.url} alt={p.caption || p.category || 'Job photo'} />
+                  <figcaption>{[p.category ? p.category.toUpperCase() : '', p.caption || ''].filter(Boolean).join(' — ') || 'Job Photo'}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
+        )}
       </article>
       </td></tr></tbody></table>
     </>

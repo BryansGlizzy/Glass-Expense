@@ -1,6 +1,7 @@
 import { wrapSocket } from '../e2ee/socket';
 import MemberApproval from '../components/MemberApproval';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate, Link } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { io, Socket } from 'socket.io-client';
@@ -56,13 +57,40 @@ interface WishlistItem {
   created_at: string;
 }
 
+function sniffReceiptMime(bytes: Uint8Array): { mime: string; ext: string } {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return { mime: 'image/png', ext: 'png' };
+  if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return { mime: 'application/pdf', ext: 'pdf' };
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return { mime: 'image/webp', ext: 'webp' };
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return { mime: 'image/gif', ext: 'gif' };
+  return { mime: 'image/jpeg', ext: 'jpg' };
+}
+
 const ViewReceiptButton = ({ url, isEncrypted, jobId, jobKey }: { url: string, isEncrypted: number, jobId: string, jobKey: string | null }) => {
   const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState<{ url: string; mime: string; ext: string; isBlob: boolean } | null>(null);
+
+  const closePreview = useCallback(() => {
+    setPreview((prev) => {
+      if (prev?.isBlob) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closePreview(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview, closePreview]);
+
+  useEffect(() => () => {
+    if (preview?.isBlob) URL.revokeObjectURL(preview.url);
+  }, [preview]);
 
   const handleView = async (e: React.MouseEvent) => {
     e.preventDefault();
     if (!isEncrypted) {
-      window.open(url, '_blank');
+      setPreview({ url, mime: 'image/jpeg', ext: 'jpg', isBlob: false });
       return;
     }
 
@@ -76,27 +104,87 @@ const ViewReceiptButton = ({ url, isEncrypted, jobId, jobKey }: { url: string, i
     setLoading(true);
     try {
       const res = await fetch(url);
+      if (!res.ok) throw new Error(`Failed to fetch receipt (${res.status})`);
       const encryptedBlob = await res.blob();
-      const decryptedBlob = await decryptFile(encryptedBlob, key, 'image/jpeg');
-      const objectUrl = URL.createObjectURL(decryptedBlob);
-      window.open(objectUrl, '_blank');
+      const rawDecrypted = await decryptFile(encryptedBlob, key, 'application/octet-stream');
+      const bytes = new Uint8Array(await rawDecrypted.arrayBuffer());
+      const { mime, ext } = sniffReceiptMime(bytes);
+      const typedBlob = new Blob([bytes], { type: mime });
+      const objectUrl = URL.createObjectURL(typedBlob);
+      setPreview({ url: objectUrl, mime, ext, isBlob: true });
     } catch (err) {
       console.error("Failed to decrypt", err);
-      alert("Failed to decrypt receipt. The key might be incorrect.");
+      alert("Failed to decrypt receipt. The key might be incorrect or the file could not be loaded.");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <button
-      onClick={handleView}
-      disabled={loading}
-      className="inline-flex items-center gap-2 text-xs font-medium text-[#7c3bed] bg-[#7c3bed]/10 hover:bg-[#7c3bed]/20 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-    >
-      <ImageIcon className="w-3.5 h-3.5" />
-      {loading ? 'Decrypting...' : 'View Receipt'}
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={handleView}
+        disabled={loading}
+        className="inline-flex items-center gap-2 text-xs font-medium text-[#7c3bed] bg-[#7c3bed]/10 hover:bg-[#7c3bed]/20 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+      >
+        <ImageIcon className="w-3.5 h-3.5" />
+        {loading ? 'Decrypting...' : 'View Receipt'}
+      </button>
+      {preview && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={closePreview}
+        >
+          <div
+            className="bg-[#1c172d] border border-white/10 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
+              <span className="text-sm font-semibold text-white flex items-center gap-2">
+                <ImageIcon className="w-4 h-4 text-[#7c3bed]" />
+                Decrypted Receipt
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={preview.url}
+                  download={`receipt-${jobId.slice(0, 8)}.${preview.ext}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/15 text-white transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Save
+                </a>
+                <a
+                  href={preview.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/15 text-white transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open
+                </a>
+                <button
+                  type="button"
+                  onClick={closePreview}
+                  aria-label="Close receipt preview"
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-black/40">
+              {preview.mime === 'application/pdf' ? (
+                <iframe src={preview.url} title="Decrypted receipt PDF" className="w-full h-[70vh] rounded-lg bg-white" />
+              ) : (
+                <img src={preview.url} alt="Decrypted receipt" className="max-w-full max-h-[75vh] object-contain rounded-lg" />
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </>
   );
 };
 

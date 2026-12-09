@@ -6,6 +6,8 @@ export interface AccountPreferences {
   account_mode?: AccountMode;
   onboarding_completed?: boolean;
   active_org_id?: string | null;
+  /** Hours to keep the E2EE vault unlocked on this device (0 = current tab only, default 24). */
+  vault_timeout_hours?: number;
   [key: string]: any;
 }
 

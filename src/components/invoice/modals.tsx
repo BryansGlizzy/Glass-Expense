@@ -7,7 +7,7 @@ import { reviewChecklist } from '../../invoice/review';
 import { summarizePayments, taxPortion } from '../../invoice/salestax';
 import { todayIso } from '../../invoice/model';
 import { PAYMENT_METHOD_KEYS, type InvoicingSettings } from '../../invoice/settings';
-import { fillEmailTemplate, renderPdf, payInfo } from '../../invoice/render';
+import { fillEmailTemplate, isPaidInvoice, renderPdf, payInfo } from '../../invoice/render';
 import { aiApi, pdfToBase64, sendInvoiceMail } from '../../invoice/client';
 import { buildBrief, buildDraftMessages, parseDraft, applyDraft } from '../../invoice/aiDraft';
 import { profileFor } from '../../invoice/aiSettings';
@@ -61,7 +61,7 @@ export function RecordPaymentModal({ invoice, settings, onRecord, onClose }: { i
 }
 
 /** Internal e-mailer: the client-generated PDF goes to the server in memory; falls back to a prefilled mailto: when mail is not available. */
-export function SendInvoiceModal({ invoice, settings, onSent, onClose }: { invoice: Invoice; settings: InvoicingSettings; onSent: (to: string) => void; onClose: () => void }) {
+export function SendInvoiceModal({ invoice, settings, onSent, onClose, preparePdf }: { invoice: Invoice; settings: InvoicingSettings; onSent: (to: string) => void; onClose: () => void; preparePdf?: () => Promise<{ bytes: Uint8Array; filename: string }> }) {
   const [to, setTo] = useState(invoice.customer.email);
   const [subject, setSubject] = useState(() => fillEmailTemplate(settings.email.subject, invoice, settings));
   const [body, setBody] = useState(() => fillEmailTemplate(settings.email.body, invoice, settings));
@@ -71,13 +71,14 @@ export function SendInvoiceModal({ invoice, settings, onSent, onClose }: { invoi
   async function send() {
     setBusy(true); setErr('');
     try {
-      const { bytes, filename } = renderPdf(invoice, settings);
+      const { bytes, filename } = preparePdf ? await preparePdf() : renderPdf(invoice, settings);
       await sendInvoiceMail({ to, subject, text: body, pay_links: links, pdf_base64: pdfToBase64(bytes), filename, shop_name: invoice.shop.name || settings.shop.name, ...(settings.email.replyTo || settings.shop.email ? { reply_to: settings.email.replyTo || settings.shop.email } : {}), ...(settings.email.bccMe && (settings.email.replyTo || settings.shop.email) ? { bcc: [settings.email.replyTo || settings.shop.email] } : {}) });
       onSent(to);
     } catch (e: any) { setErr(e.message || 'Could not send.'); if (/not configured/i.test(e.message || '')) setFallback(true); setBusy(false); }
   }
+  const docWord = invoice.meta.docType === 'estimate' ? 'estimate' : isPaidInvoice(invoice) ? 'receipt' : 'invoice';
   return (
-    <Modal wide title={<span className="flex items-center gap-2"><Mail className="w-4 h-4" />Send {invoice.meta.docType === 'estimate' ? 'estimate' : 'invoice'}</span>} onClose={onClose}>
+    <Modal wide title={<span className="flex items-center gap-2"><Mail className="w-4 h-4" />Send {docWord}</span>} onClose={onClose}>
       {!settings.email.enabled && <div className="mb-3"><Notice tone="info">In-app e-mail is off. It sends the PDF through your server’s mail account, so the PDF passes through the server in memory (the one exception to end-to-end encryption here). Turn it on in Settings → Invoices → E-mail, or use your own mail app below.</Notice></div>}
       <div className="space-y-3">
         <Field label="To"><TextIn type="email" value={to} onChange={setTo} placeholder="customer@example.com" /></Field>

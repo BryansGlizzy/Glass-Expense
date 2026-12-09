@@ -17,7 +17,7 @@ import { api } from '../e2ee/session';
 import * as C from '../e2ee/crypto';
 import { applyPending, needsPending } from './pending';
 import { buildNewInvoice } from './prefill';
-import { parseIntakeText } from './intake';
+import { resolveJobIntake } from './intake';
 import { addEvent, withGe } from './ge';
 import { buildBrief, buildDraftMessages, parseDraft, applyDraft, medianBilledHours } from './aiDraft';
 import { profileFor } from './aiSettings';
@@ -30,7 +30,7 @@ async function aiHoursFor(inv: ReturnType<typeof normalizeInvoice>, job: JobView
   const ai = await getBlob<any>('ai_settings', {});
   const profile = profileFor(ai, 'drafting');
   if (!profile) return inv;
-  const intake = job.intake ?? parseIntakeText(job.description);
+  const intake = resolveJobIntake(job);
   if (!intake.services.length && !intake.symptoms) return inv;
   const brief = buildBrief(intake, { packages, medianHours: medianBilledHours(past, intake.services[0] || '') });
   const out = await api<{ content: string }>('POST', '/api/ai/complete', { body: { profile, messages: buildDraftMessages(brief), json: true } });
@@ -81,7 +81,7 @@ export async function maintainInvoices(force = false): Promise<{ completed: numb
             await fetch(`/api/jobs/${job.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer x' }, body: '{}' });
             invalidate('jobs'); job = (await listJobs()).find(j => j.id === job0.id) ?? job0;
           }
-          const built = buildNewInvoice({ job, intake: job.intake, settings, docType: 'estimate' });
+          const built = buildNewInvoice({ job, intake: resolveJobIntake(job), settings, docType: 'estimate' });
           let inv = addEvent(withGe(built.invoice, { origin: 'api-auto' }), { by: 'system' }, 'auto-drafted');
           if (aiBudget > 0) { try { inv = await aiHoursFor(inv, job, packages, past, Number((built.invoice.ge?.prefill as any)?.hourlyRate) || settings.rates.hourlyRate); aiBudget--; } catch { /* AI is optional */ } }
           const id = await deterministicUuid(`estimate|${job.id}`);

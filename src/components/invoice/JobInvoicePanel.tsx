@@ -4,12 +4,12 @@ import { FileText, Search, Loader2, X, Plus } from 'lucide-react';
 import { aiApi, invoicesApi, jobsApi, type InvoiceRecord } from '../../invoice/client';
 import { calculateTotals } from '../../invoice/totals';
 import { formatCurrency } from '../../invoice/format';
-import { displayPhone, parseIntakeText } from '../../invoice/intake';
+import { displayPhone, resolveJobIntake } from '../../invoice/intake';
 import { researchSettings, renderHeading, renderResearchPrompt, DEFAULT_RESEARCH_HEADING, DEFAULT_RESEARCH_PROMPT } from '../../invoice/aiSettings';
 import { mergeResearch } from '../../invoice/research';
 import { Btn, Notice, StatusBadge } from './ui';
 
-interface JobLike { id: string; description: string | null; intake?: any; client_phone?: string | null; client_name?: string | null; client_email?: string | null; invoice_number?: string | null; role?: string }
+interface JobLike { id: string; description: string | null; intake?: any; client_phone?: string | null; client_name?: string | null; client_email?: string | null; client_address?: string | null; invoice_number?: string | null; role?: string }
 
 /** The job page's invoicing card: invoice chips, the parsed intake (with warnings), and the "AI Research" button. */
 export default function JobInvoicePanel({ job, canEdit, onChanged }: { job: JobLike; canEdit: boolean; onChanged: () => void }) {
@@ -19,7 +19,7 @@ export default function JobInvoicePanel({ job, canEdit, onChanged }: { job: JobL
   const taskRef = useRef<string | null>(null);
   const taskKey = `ge.invoice.research.${job.id}`;
 
-  const intake = useMemo(() => job.intake ?? parseIntakeText(job.description), [job.intake, job.description]);
+  const intake = useMemo(() => resolveJobIntake(job), [job]);
   const stored = !!job.intake;
   const load = useCallback(() => { invoicesApi.list().then(r => setRecords(r.filter(x => x.job_id === job.id))).catch(() => {}); }, [job.id]);
   useEffect(load, [load]);
@@ -61,7 +61,18 @@ export default function JobInvoicePanel({ job, canEdit, onChanged }: { job: JobL
   };
   const cancel = async () => { const id = taskRef.current; taskRef.current = null; setResearching(false); try { sessionStorage.removeItem(taskKey); } catch { /* ignore */ } if (id) await aiApi.cancel(id).catch(() => {}); setMsg({ tone: 'info', text: 'Research cancelled.' }); };
 
-  const saveIntake = async () => { try { await jobsApi.patch(job.id, { intake: { ...intake, source: intake.source === 'api' ? 'api' : 'manual' }, ...(intake.contact.phone && !job.client_phone ? { client_phone: intake.contact.phone } : {}) }); setMsg({ tone: 'ok', text: 'Parsed details saved to the job.' }); onChanged(); } catch (e: any) { setMsg({ tone: 'error', text: e.message }); } };
+  const saveIntake = async () => {
+    try {
+      await jobsApi.patch(job.id, {
+        intake: { ...intake, source: intake.source === 'api' ? 'api' : 'manual' },
+        ...(intake.contact.name && !job.client_name ? { client_name: intake.contact.name } : {}),
+        ...(intake.contact.email && !job.client_email ? { client_email: intake.contact.email } : {}),
+        ...(intake.contact.phone && !job.client_phone ? { client_phone: intake.contact.phone } : {}),
+        ...(intake.location?.raw && !job.client_address ? { client_address: intake.location.raw } : {}),
+      });
+      setMsg({ tone: 'ok', text: 'Parsed details saved to the job.' }); onChanged();
+    } catch (e: any) { setMsg({ tone: 'error', text: e.message }); }
+  };
 
   const v = intake.vehicle; const vehicle = v ? [v.year, v.make, v.model, v.engine].filter(Boolean).join(' ') || v.raw : '';
   const hasIntake = !!(intake.contact.name || intake.contact.email || intake.contact.phone || vehicle || intake.services.length || intake.symptoms);
