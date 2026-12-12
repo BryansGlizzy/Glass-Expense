@@ -83,39 +83,7 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
   y = Math.min(ly, ry) - 6;
   page.drawLine(L, y, R, y, [0.898, 0.906, 0.925], 1.5); y -= 14;
 
-  // ── Customer and detail boxes ───────────────────────────────────────────────
-  const colW = m.vehicle ? (CW - 12) / 2 : CW;
-  const inner = colW - 20;
-  const custLines = m.customer.details.length ? m.customer.details.flatMap(d => wrap(d, inner, 9)) : [m.customer.emptyText];
-  const custH = 14 + 16 + custLines.length * 12 + 12;
-  const attrCols = 2, attrW = inner / attrCols - 4;
-  const attrRows: Array<Array<{ label: string; lines: string[]; mono?: boolean }>> = [];
-  if (m.vehicle) {
-    const items = m.vehicle.attrs.map(a => ({ label: a.label, lines: wrap(a.value, attrW, 9, true).slice(0, 2), mono: a.mono }));
-    for (let i = 0; i < items.length; i += attrCols) attrRows.push(items.slice(i, i + attrCols));
-  }
-  const rowH = (r: typeof attrRows[number]) => 11 + Math.max(...r.map(a => a.lines.length)) * 11 + 5;
-  const vehH = m.vehicle ? 14 + 8 + attrRows.reduce((n, r) => n + rowH(r), 0) + 8 : 0;
-  const boxH = Math.max(custH, vehH);
-  ensure(boxH + 16);
-  const top = y;
-  page.drawRoundRect(L, top - boxH, colW, boxH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
-  text(m.customer.heading.toUpperCase(), L + 10, top - 16, 7.5, { bold: true, color: MUTED });
-  text(m.customer.name, L + 10, top - 32, 11, { bold: true });
-  custLines.forEach((line, i) => text(line, L + 10, top - 46 - i * 12, 9, { color: MUTED }));
-  if (m.vehicle) {
-    const vx = L + colW + 12;
-    page.drawRoundRect(vx, top - boxH, colW, boxH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
-    text(m.vehicle.heading.toUpperCase(), vx + 10, top - 16, 7.5, { bold: true, color: MUTED });
-    let ay = top - 24;
-    for (const r of attrRows) {
-      r.forEach((a, c) => { const ax = vx + 10 + c * (inner / attrCols); text(a.label.toUpperCase(), ax, ay - 9, 6.5, { color: MUTED }); a.lines.forEach((l, k) => text(l, ax, ay - 20 - k * 11, 9, { bold: true })); });
-      ay -= rowH(r);
-    }
-  }
-  y = top - boxH - 16;
-
-  // ── Tables ──────────────────────────────────────────────────────────────────
+  // ── Customer & vehicle boxes + Labor/Parts tables ───────────────────────────
   type Col = { title: string; w: number; align: 'left' | 'right' };
   const drawTable = (heading: string, cols: Col[], rows: string[][], emptyText: string, subtotalLabel: string, subtotal: string, boldCols: number[]) => {
     const xs: number[] = []; cols.reduce((x, c) => { xs.push(x); return x + c.w; }, L);
@@ -134,7 +102,7 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
       if (y - h < BOTTOM + 26) { newPage(); header(); }   // keep room for at least the subtotal row after it
       if (ri % 2 === 1) page.drawRect(L, y - h, CW, h, { fill: ALT_BG });
       page.drawLine(L, y - h, R, y - h, BORDER, 0.5);
-      wrapped.forEach((lines, c) => lines.forEach((l, k) => cell(c, l, y - 13 - k * 11, 9, boldCols.includes(c), c >= 2 || c === 1 && cols[1].align === 'right' ? TEXT : TEXT)));
+      wrapped.forEach((lines, c) => lines.forEach((l, k) => cell(c, l, y - 13 - k * 11, 9, boldCols.includes(c), TEXT)));
       y -= h;
     });
     ensure(22);
@@ -142,11 +110,106 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
     text(subtotalLabel, xs[cols.length - 1] - 8, y - 14, 9, { bold: true, color: SLATE, align: 'right' }); text(subtotal, R - 8, y - 14, 9, { bold: true, color: INK, align: 'right' });
     y -= 20 + 14;
   };
-  const lc = m.labor.columns, pc = m.parts.columns;
-  drawTable(m.labor.heading, [{ title: lc[0], w: 226, align: 'left' }, { title: lc[1], w: 100, align: 'left' }, { title: lc[2], w: 50, align: 'right' }, { title: lc[3], w: 70, align: 'right' }, { title: lc[4], w: 94, align: 'right' }],
-    m.labor.rows.map(r => [r.description, r.technician, r.hours, r.rate, r.amount]), m.labor.emptyText, m.labor.subtotalLabel, m.labor.subtotal, [0, 4]);
-  drawTable(m.parts.heading, [{ title: pc[0], w: 86, align: 'left' }, { title: pc[1], w: 226, align: 'left' }, { title: pc[2], w: 44, align: 'right' }, { title: pc[3], w: 80, align: 'right' }, { title: pc[4], w: 104, align: 'right' }],
-    m.parts.rows.map(r => [r.partNumber, r.description, r.quantity, r.unitPrice, r.amount]), m.parts.emptyText, m.parts.subtotalLabel, m.parts.subtotal, [1, 4]);
+
+  const drawCustomerAndVehicle = (vehBox: { heading: string; attrs: Array<{ label: string; value: string; mono?: boolean }> } | null) => {
+    const colW = vehBox ? (CW - 12) / 2 : CW;
+    const inner = colW - 20;
+    const custLines = m.customer.details.length ? m.customer.details.flatMap(d => wrap(d, inner, 9)) : [m.customer.emptyText];
+    const custH = 14 + 16 + custLines.length * 12 + 12;
+    const attrCols = 2, attrW = inner / attrCols - 4;
+    const attrRows: Array<Array<{ label: string; lines: string[]; mono?: boolean }>> = [];
+    if (vehBox) {
+      const items = vehBox.attrs.map(a => ({ label: a.label, lines: wrap(a.value, attrW, 9, true).slice(0, 2), mono: a.mono }));
+      for (let i = 0; i < items.length; i += attrCols) attrRows.push(items.slice(i, i + attrCols));
+    }
+    const rowH = (r: typeof attrRows[number]) => 11 + Math.max(...r.map(a => a.lines.length)) * 11 + 5;
+    const vehH = vehBox ? 14 + 8 + attrRows.reduce((n, r) => n + rowH(r), 0) + 8 : 0;
+    const boxH = Math.max(custH, vehH);
+    ensure(boxH + 16);
+    const top = y;
+    page.drawRoundRect(L, top - boxH, colW, boxH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
+    text(m.customer.heading.toUpperCase(), L + 10, top - 16, 7.5, { bold: true, color: MUTED });
+    text(m.customer.name, L + 10, top - 32, 11, { bold: true });
+    custLines.forEach((line, i) => text(line, L + 10, top - 46 - i * 12, 9, { color: MUTED }));
+    if (vehBox) {
+      const vx = L + colW + 12;
+      page.drawRoundRect(vx, top - boxH, colW, boxH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
+      text(vehBox.heading.toUpperCase(), vx + 10, top - 16, 7.5, { bold: true, color: MUTED });
+      let ay = top - 24;
+      for (const r of attrRows) {
+        r.forEach((a, c) => { const ax = vx + 10 + c * (inner / attrCols); text(a.label.toUpperCase(), ax, ay - 9, 6.5, { color: MUTED }); a.lines.forEach((l, k) => text(l, ax, ay - 20 - k * 11, 9, { bold: true })); });
+        ay -= rowH(r);
+      }
+    }
+    y = top - boxH - 16;
+  };
+
+  const drawFullWidthVehicleBox = (vehBox: { heading: string; attrs: Array<{ label: string; value: string; mono?: boolean }> }) => {
+    const inner = CW - 20;
+    const attrCols = 3, attrW = inner / attrCols - 6;
+    const attrRows: Array<Array<{ label: string; lines: string[]; mono?: boolean }>> = [];
+    const items = vehBox.attrs.map(a => ({ label: a.label, lines: wrap(a.value, attrW, 9, true).slice(0, 2), mono: a.mono }));
+    for (let i = 0; i < items.length; i += attrCols) attrRows.push(items.slice(i, i + attrCols));
+    const rowH = (r: typeof attrRows[number]) => 11 + Math.max(...r.map(a => a.lines.length)) * 11 + 5;
+    const boxH = 14 + 8 + attrRows.reduce((n, r) => n + rowH(r), 0) + 8;
+    ensure(boxH + 16);
+    const top = y;
+    page.drawRoundRect(L, top - boxH, CW, boxH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
+    text(vehBox.heading.toUpperCase(), L + 10, top - 16, 7.5, { bold: true, color: MUTED });
+    let ay = top - 24;
+    for (const r of attrRows) {
+      r.forEach((a, c) => { const ax = L + 10 + c * (inner / attrCols); text(a.label.toUpperCase(), ax, ay - 9, 6.5, { color: MUTED }); a.lines.forEach((l, k) => text(l, ax, ay - 20 - k * 11, 9, { bold: true })); });
+      ay -= rowH(r);
+    }
+    y = top - boxH - 14;
+  };
+
+  const drawLaborAndParts = (labor: SheetModel['labor'], parts: SheetModel['parts']) => {
+    const lc = labor.columns, pc = parts.columns;
+    drawTable(labor.heading, [{ title: lc[0], w: 226, align: 'left' }, { title: lc[1], w: 100, align: 'left' }, { title: lc[2], w: 50, align: 'right' }, { title: lc[3], w: 70, align: 'right' }, { title: lc[4], w: 94, align: 'right' }],
+      labor.rows.map(r => [r.description, r.technician, r.hours, r.rate, r.amount]), labor.emptyText, labor.subtotalLabel, labor.subtotal, [0, 4]);
+    drawTable(parts.heading, [{ title: pc[0], w: 86, align: 'left' }, { title: pc[1], w: 226, align: 'left' }, { title: pc[2], w: 44, align: 'right' }, { title: pc[3], w: 80, align: 'right' }, { title: pc[4], w: 104, align: 'right' }],
+      parts.rows.map(r => [r.partNumber, r.description, r.quantity, r.unitPrice, r.amount]), parts.emptyText, parts.subtotalLabel, parts.subtotal, [1, 4]);
+  };
+
+  if (m.vehicleSections && m.vehicleSections.length > 1) {
+    m.vehicleSections.forEach((sec, idx) => {
+      if (idx === 0) {
+        drawCustomerAndVehicle(sec.vehicle);
+      } else {
+        if (m.pagePerVehicle) {
+          newPage();
+          // Compact continuation header so each vehicle page stands cleanly on its own
+          text(m.shop.name || m.title, L, y - 12, 12, { bold: true, color: INK });
+          text(`${m.meta[0]?.value || ''}  |  ${sec.title}`, R, y - 12, 8.5, { bold: true, color: SLATE, align: 'right' });
+          y -= 20;
+          page.drawLine(L, y, R, y, BORDER, 1);
+          y -= 12;
+        }
+        drawFullWidthVehicleBox(sec.vehicle);
+      }
+      drawLaborAndParts(sec.labor, sec.parts);
+      ensure(26);
+      page.drawRoundRect(L, y - 20, CW, 20, 4, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.5 });
+      text(`Vehicle ${sec.index} Subtotal:`, R - 92, y - 13.5, 9, { bold: true, color: SLATE, align: 'right' });
+      text(sec.sectionSubtotal, R - 8, y - 13.5, 9, { bold: true, color: INK, align: 'right' });
+      y -= 32;
+    });
+
+    if (m.generalLabor) {
+      const lc = m.generalLabor.columns;
+      drawTable(m.generalLabor.heading, [{ title: lc[0], w: 226, align: 'left' }, { title: lc[1], w: 100, align: 'left' }, { title: lc[2], w: 50, align: 'right' }, { title: lc[3], w: 70, align: 'right' }, { title: lc[4], w: 94, align: 'right' }],
+        m.generalLabor.rows.map(r => [r.description, r.technician, r.hours, r.rate, r.amount]), m.generalLabor.emptyText, m.generalLabor.subtotalLabel, m.generalLabor.subtotal, [0, 4]);
+    }
+    if (m.generalParts) {
+      const pc = m.generalParts.columns;
+      drawTable(m.generalParts.heading, [{ title: pc[0], w: 86, align: 'left' }, { title: pc[1], w: 226, align: 'left' }, { title: pc[2], w: 44, align: 'right' }, { title: pc[3], w: 80, align: 'right' }, { title: pc[4], w: 104, align: 'right' }],
+        m.generalParts.rows.map(r => [r.partNumber, r.description, r.quantity, r.unitPrice, r.amount]), m.generalParts.emptyText, m.generalParts.subtotalLabel, m.generalParts.subtotal, [1, 4]);
+    }
+  } else {
+    drawCustomerAndVehicle(m.vehicle);
+    drawLaborAndParts(m.labor, m.parts);
+  }
 
   // ── Notes and terms (left) beside the totals box (right) ────────────────────
   const leftW = 296, totW = CW - leftW - 16, totX = R - totW;
@@ -172,6 +235,25 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
     ty -= h;
   });
   y -= blockH + 16;
+
+  // ── Recorded Payments (Receipt / Partial Payment confirmation) ──────────────
+  if (m.paymentsReceived && m.paymentsReceived.length > 0) {
+    const recLines = m.paymentsReceived.flatMap(p => {
+      const line = `${p.method} - ${p.amount}${p.date ? ` on ${p.date}` : ''}${p.reference ? ` (Ref: ${p.reference})` : ''}`;
+      return wrap(line, CW - 24, 8.5);
+    });
+    const hh = 12 + 12 + recLines.length * 11.5 + 6;
+    ensure(hh + 10);
+    page.drawRoundRect(L, y - hh, CW, hh, 6, { fill: BOX_BG, stroke: [0.525, 0.937, 0.675], lineWidth: 0.75 });
+    let py = y - 14;
+    text('PAYMENT RECEIVED', L + 12, py - 2, 7.5, { bold: true, color: [0.086, 0.396, 0.204] });
+    py -= 14;
+    for (const l of recLines) {
+      text(l, L + 12, py - 6, 8.5, { color: TEXT });
+      py -= 11.5;
+    }
+    y -= hh + 12;
+  }
 
   // ── How to pay ──────────────────────────────────────────────────────────────
   const payLines = (o.payLines ?? []).flatMap(p => wrap(p.text, CW - 24, 8.5).map(t => ({ t, url: p.url })));

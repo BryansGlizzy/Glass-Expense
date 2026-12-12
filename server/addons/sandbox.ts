@@ -62,6 +62,8 @@ function createRpcSdk(meta) {
       get: (jobId) => rpc('jobs.get', [jobId]),
       updateIntake: (jobId, patch) => rpc('jobs.updateIntake', [jobId, patch]),
       appendEstimateItems: (jobId, items) => rpc('jobs.appendEstimateItems', [jobId, items]),
+      getInvoiceSummary: (jobId) => rpc('jobs.getInvoiceSummary', [jobId]),
+      recordPayment: (jobId, input) => rpc('jobs.recordPayment', [jobId, input]),
       setAddonCard: (jobId, card) => rpc('jobs.setAddonCard', [jobId, card]),
     },
     attachments: {
@@ -88,6 +90,16 @@ function createRpcSdk(meta) {
       list: () => rpc('orgs.list'),
       listMembers: (orgId) => rpc('orgs.listMembers', [orgId]),
       listAssignments: (orgId, jobId) => rpc('orgs.listAssignments', [orgId, jobId]),
+    },
+    customers: {
+      list: (opts) => rpc('customers.list', [opts]),
+      get: (customerId) => rpc('customers.get', [customerId]),
+      getForJob: (jobId) => rpc('customers.getForJob', [jobId]),
+      upsert: (input) => rpc('customers.upsert', [input]),
+      listSubjects: (customerId, opts) => rpc('customers.listSubjects', [customerId, opts]),
+      upsertSubject: (customerId, input) => rpc('customers.upsertSubject', [customerId, input]),
+      linkJob: (jobId, customerId, subjectIds) => rpc('customers.linkJob', [jobId, customerId, subjectIds]),
+      listJobHistory: (customerId, opts) => rpc('customers.listJobHistory', [customerId, opts]),
     },
     ai: {
       getSettings: () => rpc('ai.getSettings'),

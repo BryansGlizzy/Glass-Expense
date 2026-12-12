@@ -20,6 +20,7 @@ import ApiDocs from './pages/ApiDocs';
 import Legal from './pages/Legal';
 import TaxCenter from './pages/TaxCenter';
 import Invoices from './pages/Invoices';
+import Customers from './pages/Customers';
 import AddonAppShell from './pages/AddonAppShell';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
@@ -106,6 +107,7 @@ export default function App() {
             <Route path="/reports" element={<Navigate to="/dashboard?view=reports" replace />} />
             <Route path="/taxes" element={<TaxCenter />} />
             <Route path="/invoices" element={<Invoices />} />
+            <Route path="/customers" element={<Customers />} />
             <Route path="/jobs/:id" element={<Job />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/admin" element={<AdminPortal />} />

@@ -41,23 +41,96 @@ export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos =
           </div>
         </div>
 
-        <div className={`sh-parties${m.vehicle ? '' : ' one'}`}>
-          <div className="sh-box"><h4>{m.customer.heading}</h4><div className="sh-cust">{m.customer.name}</div>
-            <div className="sh-muted">{m.customer.details.length ? m.customer.details.map((d, i) => <React.Fragment key={i}>{i > 0 && <br />}{d}</React.Fragment>) : m.customer.emptyText}</div></div>
-          {m.vehicle && <div className="sh-box"><h4>{m.vehicle.heading}</h4><div className="sh-attrs">{m.vehicle.attrs.map(a => (<div className="sh-attr" key={a.label}><span className="k">{a.label}</span><span className={`val${a.mono ? ' mono' : ''}`}>{a.value}</span></div>))}</div></div>}
-        </div>
+        {m.vehicleSections && m.vehicleSections.length > 1 ? (
+          <>
+            {m.vehicleSections.map((sec, idx) => (
+              <React.Fragment key={sec.id}>
+                {idx === 0 ? (
+                  <div className="sh-parties">
+                    <div className="sh-box"><h4>{m.customer.heading}</h4><div className="sh-cust">{m.customer.name}</div>
+                      <div className="sh-muted">{m.customer.details.length ? m.customer.details.map((d, i) => <React.Fragment key={i}>{i > 0 && <br />}{d}</React.Fragment>) : m.customer.emptyText}</div></div>
+                    <div className="sh-box"><h4>{sec.vehicle.heading}</h4><div className="sh-attrs">{sec.vehicle.attrs.map(a => (<div className="sh-attr" key={a.label}><span className="k">{a.label}</span><span className={`val${a.mono ? ' mono' : ''}`}>{a.value}</span></div>))}</div></div>
+                  </div>
+                ) : (
+                  <>
+                    {m.pagePerVehicle && (
+                      <div className="sh-page-break">
+                        <span className="sh-page-break-label">Page {sec.index} — {sec.title}</span>
+                      </div>
+                    )}
+                    {m.pagePerVehicle && (
+                      <div className="sh-cont-top">
+                        <span className="sh-cont-shop">{m.shop.name || m.title}</span>
+                        <span className="sh-cont-meta">
+                          <span className="mono">{m.meta[0]?.value}</span>
+                          <span>·</span>
+                          <span>{sec.title}</span>
+                        </span>
+                      </div>
+                    )}
+                    <div className="sh-box" style={{ marginBottom: 14 }}>
+                      <h4>{sec.vehicle.heading}</h4>
+                      <div className="sh-attrs">{sec.vehicle.attrs.map(a => (<div className="sh-attr" key={a.label}><span className="k">{a.label}</span><span className={`val${a.mono ? ' mono' : ''}`}>{a.value}</span></div>))}</div>
+                    </div>
+                  </>
+                )}
 
-        <div className="sh-section"><div className="sh-heading">{m.labor.heading}</div>
-          <table className="t"><thead><tr>{m.labor.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
-            <tbody>{m.labor.rows.length === 0 ? <tr><td colSpan={5} className="empty">{m.labor.emptyText}</td></tr> : m.labor.rows.map((r, i) => (
-              <tr key={i}><td><strong>{r.description}</strong></td><td>{r.technician}</td><td className="r num">{r.hours}</td><td className="r num">{r.rate}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
-            <tfoot><tr><td colSpan={4} className="r">{m.labor.subtotalLabel}</td><td className="r num">{m.labor.subtotal}</td></tr></tfoot></table></div>
+                <div className="sh-section"><div className="sh-heading">{sec.labor.heading}</div>
+                  <table className="t"><thead><tr>{sec.labor.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                    <tbody>{sec.labor.rows.length === 0 ? <tr><td colSpan={5} className="empty">{sec.labor.emptyText}</td></tr> : sec.labor.rows.map((r, i) => (
+                      <tr key={i}><td><strong>{r.description}</strong></td><td>{r.technician}</td><td className="r num">{r.hours}</td><td className="r num">{r.rate}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                    <tfoot><tr><td colSpan={4} className="r">{sec.labor.subtotalLabel}</td><td className="r num">{sec.labor.subtotal}</td></tr></tfoot></table></div>
 
-        <div className="sh-section"><div className="sh-heading">{m.parts.heading}</div>
-          <table className="t"><thead><tr>{m.parts.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
-            <tbody>{m.parts.rows.length === 0 ? <tr><td colSpan={5} className="empty">{m.parts.emptyText}</td></tr> : m.parts.rows.map((r, i) => (
-              <tr key={i}><td className="mono">{r.partNumber}</td><td><strong>{r.description}</strong></td><td className="r num">{r.quantity}</td><td className="r num">{r.unitPrice}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
-            <tfoot><tr><td colSpan={4} className="r">{m.parts.subtotalLabel}</td><td className="r num">{m.parts.subtotal}</td></tr></tfoot></table></div>
+                <div className="sh-section"><div className="sh-heading">{sec.parts.heading}</div>
+                  <table className="t"><thead><tr>{sec.parts.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                    <tbody>{sec.parts.rows.length === 0 ? <tr><td colSpan={5} className="empty">{sec.parts.emptyText}</td></tr> : sec.parts.rows.map((r, i) => (
+                      <tr key={i}><td className="mono">{r.partNumber}</td><td><strong>{r.description}</strong></td><td className="r num">{r.quantity}</td><td className="r num">{r.unitPrice}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                    <tfoot><tr><td colSpan={4} className="r">{sec.parts.subtotalLabel}</td><td className="r num">{sec.parts.subtotal}</td></tr></tfoot></table></div>
+
+                <div className="sh-veh-sub">
+                  <span>Vehicle {sec.index} Subtotal:</span>
+                  <span className="num">{sec.sectionSubtotal}</span>
+                </div>
+              </React.Fragment>
+            ))}
+
+            {m.generalLabor && (
+              <div className="sh-section"><div className="sh-heading">{m.generalLabor.heading}</div>
+                <table className="t"><thead><tr>{m.generalLabor.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                  <tbody>{m.generalLabor.rows.map((r, i) => (
+                    <tr key={i}><td><strong>{r.description}</strong></td><td>{r.technician}</td><td className="r num">{r.hours}</td><td className="r num">{r.rate}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                  <tfoot><tr><td colSpan={4} className="r">{m.generalLabor.subtotalLabel}</td><td className="r num">{m.generalLabor.subtotal}</td></tr></tfoot></table></div>
+            )}
+
+            {m.generalParts && (
+              <div className="sh-section"><div className="sh-heading">{m.generalParts.heading}</div>
+                <table className="t"><thead><tr>{m.generalParts.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                  <tbody>{m.generalParts.rows.map((r, i) => (
+                    <tr key={i}><td className="mono">{r.partNumber}</td><td><strong>{r.description}</strong></td><td className="r num">{r.quantity}</td><td className="r num">{r.unitPrice}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                  <tfoot><tr><td colSpan={4} className="r">{m.generalParts.subtotalLabel}</td><td className="r num">{m.generalParts.subtotal}</td></tr></tfoot></table></div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className={`sh-parties${m.vehicle ? '' : ' one'}`}>
+              <div className="sh-box"><h4>{m.customer.heading}</h4><div className="sh-cust">{m.customer.name}</div>
+                <div className="sh-muted">{m.customer.details.length ? m.customer.details.map((d, i) => <React.Fragment key={i}>{i > 0 && <br />}{d}</React.Fragment>) : m.customer.emptyText}</div></div>
+              {m.vehicle && <div className="sh-box"><h4>{m.vehicle.heading}</h4><div className="sh-attrs">{m.vehicle.attrs.map(a => (<div className="sh-attr" key={a.label}><span className="k">{a.label}</span><span className={`val${a.mono ? ' mono' : ''}`}>{a.value}</span></div>))}</div></div>}
+            </div>
+
+            <div className="sh-section"><div className="sh-heading">{m.labor.heading}</div>
+              <table className="t"><thead><tr>{m.labor.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                <tbody>{m.labor.rows.length === 0 ? <tr><td colSpan={5} className="empty">{m.labor.emptyText}</td></tr> : m.labor.rows.map((r, i) => (
+                  <tr key={i}><td><strong>{r.description}</strong></td><td>{r.technician}</td><td className="r num">{r.hours}</td><td className="r num">{r.rate}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                <tfoot><tr><td colSpan={4} className="r">{m.labor.subtotalLabel}</td><td className="r num">{m.labor.subtotal}</td></tr></tfoot></table></div>
+
+            <div className="sh-section"><div className="sh-heading">{m.parts.heading}</div>
+              <table className="t"><thead><tr>{m.parts.columns.map((c, i) => <th key={c} className={i >= 2 ? 'r' : ''}>{c}</th>)}</tr></thead>
+                <tbody>{m.parts.rows.length === 0 ? <tr><td colSpan={5} className="empty">{m.parts.emptyText}</td></tr> : m.parts.rows.map((r, i) => (
+                  <tr key={i}><td className="mono">{r.partNumber}</td><td><strong>{r.description}</strong></td><td className="r num">{r.quantity}</td><td className="r num">{r.unitPrice}</td><td className="r num"><strong>{r.amount}</strong></td></tr>))}</tbody>
+                <tfoot><tr><td colSpan={4} className="r">{m.parts.subtotalLabel}</td><td className="r num">{m.parts.subtotal}</td></tr></tfoot></table></div>
+          </>
+        )}
 
         <div className="sh-bottom">
           <div>
@@ -66,6 +139,17 @@ export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos =
           </div>
           <div className="sh-totals">{m.totals.map(l => (<div key={l.key} className={`sh-line${l.bold ? ' bold' : ''}${l.grand ? ' grand' : ''}`}><span>{l.label}</span><span className="num">{l.value}</span></div>))}</div>
         </div>
+
+        {m.paymentsReceived && m.paymentsReceived.length > 0 && (
+          <div className="sh-pay">
+            <b>PAYMENT RECEIVED</b>
+            {m.paymentsReceived.map((p, i) => (
+              <div key={i}>
+                <strong>{p.method}</strong> — {p.amount}{p.date ? ` on ${p.date}` : ''}{p.reference ? ` (Ref: ${p.reference})` : ''}
+              </div>
+            ))}
+          </div>
+        )}
 
         {(payLines.length > 0 || paymentBoxes.length > 0) && <div className="sh-pay">{payLines.length > 0 && <b>HOW TO PAY</b>}{payLines.map((p, i) => <div key={i}>{p.url ? <a href={p.url} target="_blank" rel="noopener noreferrer" style={{ color: '#1d4ed8', textDecoration: 'underline', wordBreak: 'break-all' }}>{p.text}</a> : p.text}</div>)}{paymentBoxes.length > 0 && <div className="sh-paid">Payment received:{paymentBoxes.map(b => <span key={b}> [&nbsp;&nbsp;] {b}</span>)}</div>}</div>}
 

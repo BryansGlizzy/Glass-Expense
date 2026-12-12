@@ -1,4 +1,5 @@
-import { asNumber, formatCurrency } from './format';
+import { asNumber, formatCurrency, roundCurrency } from './format';
+import { geOf } from './ge';
 import { calculateTotals } from './totals';
 import { isLogoDataUrl } from './logo';
 import { fill, resolveSheetLabels, type DeepPartial, type SheetLabels } from './labels';
@@ -16,6 +17,17 @@ import { statusLabel, type DocType, type Totals } from './types';
 export interface SheetRow { description: string; technician: string; hours: string; rate: string; amount: string }
 export interface SheetPartRow { partNumber: string; description: string; quantity: string; unitPrice: string; amount: string }
 export interface SheetTotalsLine { key: string; label: string; value: string; bold?: boolean; grand?: boolean }
+export interface SheetPaymentRow { method: string; amount: string; date: string; reference: string }
+export interface SheetVehicleSection {
+  id: string;
+  index: number;
+  total: number;
+  title: string;
+  vehicle: { heading: string; attrs: Array<{ label: string; value: string; mono?: boolean }> };
+  labor: SheetModel['labor'];
+  parts: SheetModel['parts'];
+  sectionSubtotal: string;
+}
 
 export interface SheetModel {
   docType: DocType;
@@ -28,14 +40,32 @@ export interface SheetModel {
   vehicle: { heading: string; attrs: Array<{ label: string; value: string; mono?: boolean }> } | null;
   labor: { heading: string; columns: string[]; rows: SheetRow[]; emptyText: string; subtotalLabel: string; subtotal: string };
   parts: { heading: string; columns: string[]; rows: SheetPartRow[]; emptyText: string; subtotalLabel: string; subtotal: string };
+  /** Present only when 2+ vehicles are billed on the same document (single-vehicle sheets stay unchanged). */
+  vehicleSections?: SheetVehicleSection[];
+  /** Unassigned/shared labor rows when `vehicleSections` is active (omitted if empty). */
+  generalLabor?: SheetModel['labor'];
+  /** Unassigned/shared part rows when `vehicleSections` is active (omitted if empty). */
+  generalParts?: SheetModel['parts'];
+  /** When `vehicleSections` is active, start each vehicle on its own page in print & PDF. */
+  pagePerVehicle?: boolean;
   notes: { customer: { heading: string; text: string }; terms: { heading: string; text: string; hidden: boolean } };
   totals: SheetTotalsLine[];
+  /** Recorded payments (e.g. paid via Cash, Zelle, etc.), omitted when empty so unpaid sheets stay identical. */
+  paymentsReceived?: SheetPaymentRow[];
   signature: { text: string; customerCaption: string; dateCaption: string };
 }
 
 const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const DEFAULT_METHOD_LABELS: Record<string, string> = {
+  paypal: 'PayPal', venmo: 'Venmo', cashapp: 'Cash App', zelle: 'Zelle', cash: 'Cash', check: 'Check', card: 'Card', other: 'Other',
+};
 
-export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPatch?: DeepPartial<SheetLabels>, opts: { hideZeroRows?: boolean; logo?: string | null } = {}): SheetModel {
+export function buildSheetModel(
+  invoice: any,
+  totalsIn?: Totals | null,
+  labelPatch?: DeepPartial<SheetLabels>,
+  opts: { hideZeroRows?: boolean; logo?: string | null; paymentLabels?: Record<string, string> } = {},
+): SheetModel {
   const L = resolveSheetLabels(labelPatch);
   const inv = invoice || {};
   const totals = totalsIn ?? calculateTotals(inv);
@@ -55,6 +85,106 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
   const terms = notes.termsAndConditions || L.termsEmpty;
   const dynamicFees = Array.isArray(inv.fees);
   const grandTotalLabel = isPaidReceipt && L.totals.grandTotal === 'Total Due:' ? 'Total Paid:' : L.totals.grandTotal;
+  const rawPayments = geOf(inv).payments;
+  const paymentsReceived: SheetPaymentRow[] | undefined = rawPayments.length > 0
+    ? rawPayments.map(p => {
+        const key = String(p.method || '').toLowerCase();
+        const methodLabel = opts.paymentLabels?.[key] || DEFAULT_METHOD_LABELS[key] || (p.method ? p.method.charAt(0).toUpperCase() + p.method.slice(1) : 'Payment');
+        return { method: methodLabel, amount: money(p.amount), date: p.date || '', reference: p.reference || '' };
+      })
+    : undefined;
+
+  const lineRound = meta.layout === 2 ? roundCurrency : (n: number) => n;
+  const mapLabor = (items: any[], heading = L.laborHeading): SheetModel['labor'] => {
+    const sub = roundCurrency(items.reduce((sum, item) => sum + lineRound(asNumber(item?.hours) * asNumber(item?.rate)), 0));
+    return {
+      heading,
+      columns: [L.laborColumns.description, L.laborColumns.technician, L.laborColumns.hours, L.laborColumns.rate, L.laborColumns.amount],
+      rows: items.map(item => ({
+        description: item?.description || L.laborFallback,
+        technician: item?.technician || L.blank,
+        hours: asNumber(item?.hours).toFixed(meta.layout === 2 ? 2 : 1),
+        rate: money(item?.rate || 0),
+        amount: money(asNumber(item?.hours) * asNumber(item?.rate)),
+      })),
+      emptyText: L.laborEmpty,
+      subtotalLabel: L.laborSubtotal,
+      subtotal: money(sub),
+    };
+  };
+  const mapParts = (items: any[], heading = L.partsHeading): SheetModel['parts'] => {
+    const sub = roundCurrency(items.reduce((sum, item) => sum + lineRound(asNumber(item?.quantity) * asNumber(item?.unitPrice)), 0));
+    return {
+      heading,
+      columns: [L.partsColumns.partNumber, L.partsColumns.description, L.partsColumns.qty, L.partsColumns.unitPrice, L.partsColumns.amount],
+      rows: items.map(item => ({
+        partNumber: item?.partNumber || L.blank,
+        description: item?.description || L.partFallback,
+        quantity: String(asNumber(item?.quantity)),
+        unitPrice: money(item?.unitPrice || 0),
+        amount: money(asNumber(item?.quantity) * asNumber(item?.unitPrice)),
+      })),
+      emptyText: L.partsEmpty,
+      subtotalLabel: L.partsSubtotal,
+      subtotal: money(sub),
+    };
+  };
+
+  const buildVehicleBox = (vObj: any, heading: string): { heading: string; attrs: Array<{ label: string; value: string; mono?: boolean }> } => {
+    if (Array.isArray(vObj?.details) && vObj.details.length > 0) {
+      const shown = vObj.details.filter((f: any) => String(f?.value ?? '').trim() !== '');
+      if (shown.length > 0) {
+        return { heading, attrs: shown.map((f: any) => ({ label: String(f.label), value: String(f.value), mono: f.type === 'vin' })) };
+      }
+    }
+    const vYmm = [vObj?.year, vObj?.make, vObj?.model].filter(Boolean).join(' ');
+    return {
+      heading,
+      attrs: [
+        { label: L.ymmLabel, value: vYmm || L.blank },
+        { label: L.vinLabel, value: vObj?.vin || L.blank, mono: true },
+        { label: L.plateLabel, value: vObj?.licensePlate || L.blank, mono: true },
+        { label: L.mileageLabel, value: vObj?.mileage ? `${vObj.mileage} ${L.mileageUnit}` : L.blank },
+        { label: L.engineLabel, value: vObj?.engine || L.blank },
+        ...(vObj?.serviceAdvisor ? [{ label: L.advisorLabel, value: vObj.serviceAdvisor }] : []),
+      ],
+    };
+  };
+
+  const multiVehicles = Array.isArray(inv.vehicles) && inv.vehicles.length > 1 ? inv.vehicles : null;
+  let vehicleSections: SheetVehicleSection[] | undefined;
+  let generalLabor: SheetModel['labor'] | undefined;
+  let generalParts: SheetModel['parts'] | undefined;
+  let pagePerVehicle: boolean | undefined;
+
+  if (multiVehicles) {
+    const allLabor = arr(inv.laborItems);
+    const allParts = arr(inv.partItems);
+    const vehicleIds = new Set(multiVehicles.map((v: any) => String(v?.id || '')));
+    vehicleSections = multiVehicles.map((vObj: any, idx: number) => {
+      const vid = String(vObj?.id || `veh-${idx + 1}`);
+      const vSummary = [vObj?.year, vObj?.make, vObj?.model].filter(Boolean).join(' ') || `Vehicle ${idx + 1}`;
+      const vLaborItems = allLabor.filter(it => String(it?.vehicleId || '') === vid);
+      const vPartItems = allParts.filter(it => String(it?.vehicleId || '') === vid);
+      const lSub = roundCurrency(vLaborItems.reduce((sum, item) => sum + lineRound(asNumber(item?.hours) * asNumber(item?.rate)), 0));
+      const pSub = roundCurrency(vPartItems.reduce((sum, item) => sum + lineRound(asNumber(item?.quantity) * asNumber(item?.unitPrice)), 0));
+      return {
+        id: vid,
+        index: idx + 1,
+        total: multiVehicles.length,
+        title: `Vehicle ${idx + 1} of ${multiVehicles.length} — ${vSummary}`,
+        vehicle: buildVehicleBox(vObj, `${L.vehicleHeading} (${idx + 1} of ${multiVehicles.length})`),
+        labor: mapLabor(vLaborItems),
+        parts: mapParts(vPartItems),
+        sectionSubtotal: money(roundCurrency(lSub + pSub)),
+      };
+    });
+    const unassignedLabor = allLabor.filter(it => !it?.vehicleId || !vehicleIds.has(String(it.vehicleId)));
+    const unassignedParts = allParts.filter(it => !it?.vehicleId || !vehicleIds.has(String(it.vehicleId)));
+    if (unassignedLabor.length > 0) generalLabor = mapLabor(unassignedLabor, `General ${L.laborHeading}`);
+    if (unassignedParts.length > 0) generalParts = mapParts(unassignedParts, `General ${L.partsHeading}`);
+    pagePerVehicle = meta.pagePerVehicle !== false;
+  }
 
   return {
     docType,
@@ -123,6 +253,9 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
       subtotalLabel: L.partsSubtotal,
       subtotal: money(totals.partsSubtotal),
     },
+    ...(vehicleSections ? { vehicleSections, pagePerVehicle } : {}),
+    ...(generalLabor ? { generalLabor } : {}),
+    ...(generalParts ? { generalParts } : {}),
     notes: {
       customer: { heading: L.notesHeading, text: notes.customerNotes || L.notesEmpty },
       terms: { heading: L.termsHeading, text: terms, hidden: !terms },
@@ -150,6 +283,7 @@ export function buildSheetModel(invoice: any, totalsIn?: Totals | null, labelPat
           { key: 'tax', label: fill(L.totals.tax, { rate: `${settings.taxRate ?? 0}%` }), value: money(totals.taxAmount) },
           { key: 'grand', label: grandTotalLabel, value: money(totals.grandTotal), grand: true },
         ] as SheetTotalsLine[]).filter(l => !(meta.layout === 2 && opts.hideZeroRows && ['discount', 'supplies', 'hazmat', 'travel', 'misc', 'tax'].includes(l.key) && /^-?\$0\.00$/.test(l.value))),
+    ...(paymentsReceived ? { paymentsReceived } : {}),
     signature: { text: L.signatureText[docType], customerCaption: L.signatureCustomer, dateCaption: L.signatureDate },
   };
 }

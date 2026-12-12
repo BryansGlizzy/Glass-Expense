@@ -64,3 +64,22 @@ export function sealRawServer(key: Buffer, raw: Buffer, aad: string): string {
   const ct = Buffer.concat([cipher.update(raw), cipher.final()]);
   return Buffer.concat([iv, ct, cipher.getAuthTag()]).toString('base64');
 }
+
+/** Raw AES-256-GCM open matching `sealRawServer` / browser `seal`. */
+export function openRawServer(key: Buffer, b64: string, aad: string): Buffer {
+  const data = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+  decipher.setAAD(Buffer.from(aad));
+  decipher.setAuthTag(data.subarray(data.length - GCM_TAG));
+  return Buffer.concat([decipher.update(data.subarray(12, data.length - GCM_TAG)), decipher.final()]);
+}
+
+/** Derives a per-customer 32-byte AES key from the delegated `crmKey` — byte-for-byte identical to browser WebCrypto HKDF. */
+export function deriveCustomerKeyServer(crmKey: Buffer, customerId: string): Buffer {
+  return Buffer.from(crypto.hkdfSync('sha256', crmKey, Buffer.alloc(32), Buffer.from(`glassexpense/customer/v2|${customerId}`, 'utf8'), 32));
+}
+
+/** Computes a deterministic HMAC-SHA256 hex blind index — byte-for-byte identical to browser WebCrypto HMAC. */
+export function blindIndexHashServer(crmIndexKey: Buffer, normalizedValue: string): string {
+  return crypto.createHmac('sha256', crmIndexKey).update(normalizedValue.trim().toLowerCase(), 'utf8').digest('hex');
+}

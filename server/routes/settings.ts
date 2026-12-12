@@ -23,7 +23,17 @@ export function registerSettingsRoutes(app: Express) {
     res.json(rows.map(({ agent_scope, ...r }) => {
       let scope: any = null;
       try { scope = agent_scope ? JSON.parse(agent_scope) : null; } catch { /* ignore */ }
-      return { ...r, agent_access: scope?.access ?? null, agent_all_jobs: scope ? Boolean(scope.all_jobs) : null, agent_invoices: scope ? (scope.invoices ?? 'none') : null, agent_research: scope ? Boolean(scope.research) : null };
+      return {
+        ...r,
+        agent_access: scope?.access ?? null,
+        agent_all_jobs: scope ? Boolean(scope.all_jobs) : null,
+        agent_invoices: scope ? (scope.invoices ?? 'none') : null,
+        agent_research: scope ? Boolean(scope.research) : null,
+        agent_customers: scope ? (scope.customers ?? 'none') : null,
+        agent_portal_level: scope ? (scope.portal_level ?? 'none') : null,
+        agent_portal_capabilities: scope?.portal_capabilities ?? [],
+        agent_auto_save_customers: scope ? Boolean(scope.auto_save_customers) : false,
+      };
     }));
   });
 

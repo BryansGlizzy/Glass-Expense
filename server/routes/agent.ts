@@ -2,12 +2,16 @@ import type { Express } from 'express';
 import type { Server } from 'socket.io';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { ValidationError, isoDate } from '../security.js';
-import { allowApiKey, authenticateToken, getJobAccess, enforceJobLimits } from '../middleware.js';
+import { allowApiKey, authenticateToken, getJobAccess, enforceJobLimits, isUuid } from '../middleware.js';
 import { serverCryptoAvailable } from '../server-crypto.js';
 import {
   AgentHttpError, addExpenses, appendDescription, confirmInvoice, createEstimate, createJob, expensesOf, jobView, listJobInvoices, openAgent, readJobRow, updateEstimate,
   type Agent, type Outcome,
 } from '../agent-core.js';
+import {
+  getCustomerServer, listCustomersServer, listSubjectsServer, upsertCustomerServer, upsertSubjectServer,
+} from '../crm-core.js';
+import { SUBJECT_KINDS, type SubjectKind } from '../../src/crm/types.ts';
 
 /**
  * Agent API (/api/agent/v1): plaintext JSON for automations and AI agents, available ONLY to API keys the owner explicitly
@@ -72,7 +76,16 @@ export function registerAgentRoutes(app: Express, io: Server) {
 
   app.get(`${base}/me`, ...guard, (req: any, res) => {
     const a = req.agent as Agent;
-    res.json({ access: a.scope.access, all_jobs: a.scope.all_jobs, job_count: a.jobKeys.size, user: req.user.username, ...(a.scope.invoices && a.scope.invoices !== 'none' ? { invoices: a.scope.invoices } : {}) });
+    res.json({
+      access: a.scope.access,
+      all_jobs: a.scope.all_jobs,
+      job_count: a.jobKeys.size,
+      user: req.user.username,
+      ...(a.scope.invoices && a.scope.invoices !== 'none' ? { invoices: a.scope.invoices } : {}),
+      ...(a.scope.customers && a.scope.customers !== 'none' ? { customers: a.scope.customers } : {}),
+      ...(a.scope.portal_level && a.scope.portal_level !== 'none' ? { portal_level: a.scope.portal_level, portal_capabilities: a.scope.portal_capabilities } : {}),
+      ...(a.scope.auto_save_customers ? { auto_save_customers: true } : {}),
+    });
   });
 
   app.get(`${base}/jobs`, ...guard, (req: any, res) => {
@@ -123,4 +136,96 @@ export function registerAgentRoutes(app: Express, io: Server) {
   app.post(`${base}/jobs/:id/invoices`, ...guard, run(req => createEstimate(req.agent, req.user.id, req.params.id, req.body ?? {}, io)));
   app.put(`${base}/invoices/:id`, ...guard, run(req => updateEstimate(req.agent, req.user.id, req.params.id, req.body ?? {}, io)));
   app.post(`${base}/invoices/:id/confirm`, ...guard, run(req => confirmInvoice(req.agent, req.user.id, req.params.id, req.body ?? {}, io)));
+
+  // Customers & Saved Subjects CRM API (requires `customers: 'read' | 'write'` + delegated crm_key in bundle).
+  const requireCrm = (needWrite: boolean) => (req: any, res: any, next: any) => {
+    const a = req.agent as Agent;
+    const perm = a.scope.customers ?? 'none';
+    if (perm === 'none' || !a.crmKey || !a.crmIndexKey) {
+      return res.status(403).json({ error: 'This API key does not have Customer / CRM access enabled.' });
+    }
+    if (needWrite && perm !== 'write') {
+      return res.status(403).json({ error: 'This API key only has read-only Customer access.' });
+    }
+    next();
+  };
+
+  app.get(`${base}/customers`, ...guard, requireCrm(false), (req: any, res) => {
+    const a = req.agent as Agent;
+    const list = listCustomersServer(req.user.id, a.crmKey!, a.crmIndexKey!, {
+      email: typeof req.query.email === 'string' ? req.query.email : undefined,
+      phone: typeof req.query.phone === 'string' ? req.query.phone : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : typeof req.query.q === 'string' ? req.query.q : undefined,
+      includeArchived: req.query.include_archived === 'true',
+    });
+    res.json(list);
+  });
+
+  app.post(`${base}/customers`, ...guard, requireWrite, requireCrm(true), (req: any, res) => {
+    const a = req.agent as Agent;
+    const b = req.body ?? {};
+    if (!b || typeof b !== 'object') return res.status(400).json({ error: 'Customer body must be an object' });
+    const saved = upsertCustomerServer(req.user.id, a.crmKey!, a.crmIndexKey!, {
+      displayName: b.displayName ?? b.name,
+      email: b.email,
+      phone: b.phone,
+      company: b.company,
+      addresses: Array.isArray(b.addresses) ? b.addresses : b.address ? [{ id: 'addr-1', label: 'Primary', raw: String(b.address), isDefault: true }] : undefined,
+      preferences: b.preferences,
+      fields: b.fields,
+      tags: b.tags,
+      privateNotes: b.privateNotes,
+      portalEnabled: b.portalEnabled !== false,
+    });
+    res.status(201).json(saved);
+  });
+
+  app.get(`${base}/customers/:id`, ...guard, requireCrm(false), (req: any, res) => {
+    if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid customer id' });
+    const a = req.agent as Agent;
+    const cust = getCustomerServer(req.user.id, a.crmKey!, req.params.id, true);
+    if (!cust) return res.status(404).json({ error: 'Customer not found' });
+    res.json(cust);
+  });
+
+  app.patch(`${base}/customers/:id`, ...guard, requireWrite, requireCrm(true), (req: any, res) => {
+    if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid customer id' });
+    const a = req.agent as Agent;
+    if (!getCustomerServer(req.user.id, a.crmKey!, req.params.id, false)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const b = req.body ?? {};
+    const saved = upsertCustomerServer(req.user.id, a.crmKey!, a.crmIndexKey!, { ...b, id: req.params.id });
+    res.json(saved);
+  });
+
+  app.get(`${base}/customers/:id/subjects`, ...guard, requireCrm(false), (req: any, res) => {
+    if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid customer id' });
+    const a = req.agent as Agent;
+    if (!getCustomerServer(req.user.id, a.crmKey!, req.params.id, false)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const kind = (SUBJECT_KINDS as readonly string[]).includes(String(req.query.kind)) ? (req.query.kind as SubjectKind) : undefined;
+    res.json(listSubjectsServer(req.user.id, a.crmKey!, req.params.id, { kind, includeArchived: req.query.include_archived === 'true' }));
+  });
+
+  app.post(`${base}/customers/:id/subjects`, ...guard, requireWrite, requireCrm(true), (req: any, res) => {
+    if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid customer id' });
+    const a = req.agent as Agent;
+    if (!getCustomerServer(req.user.id, a.crmKey!, req.params.id, false)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const saved = upsertSubjectServer(req.user.id, a.crmKey!, req.params.id, req.body ?? {});
+    res.status(201).json(saved);
+  });
+
+  app.patch(`${base}/customers/:id/subjects/:subjectId`, ...guard, requireWrite, requireCrm(true), (req: any, res) => {
+    if (!isUuid(req.params.id) || !isUuid(req.params.subjectId)) return res.status(400).json({ error: 'Invalid id' });
+    const a = req.agent as Agent;
+    if (!getCustomerServer(req.user.id, a.crmKey!, req.params.id, false)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const saved = upsertSubjectServer(req.user.id, a.crmKey!, req.params.id, { ...(req.body ?? {}), id: req.params.subjectId });
+    res.json(saved);
+  });
 }

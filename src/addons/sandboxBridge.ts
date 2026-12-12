@@ -99,6 +99,8 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
           get: (jobId) => rpc('jobs.get', [jobId]),
           updateIntake: (jobId, patch) => rpc('jobs.updateIntake', [jobId, patch]),
           appendEstimateItems: (jobId, items) => rpc('jobs.appendEstimateItems', [jobId, items]),
+          getInvoiceSummary: (jobId) => rpc('jobs.getInvoiceSummary', [jobId]),
+          recordPayment: (jobId, input) => rpc('jobs.recordPayment', [jobId, input]),
           setAddonCard: (jobId, card) => rpc('jobs.setAddonCard', [jobId, card]),
         },
         attachments: {
@@ -125,6 +127,16 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
           list: () => rpc('orgs.list'),
           listMembers: (orgId) => rpc('orgs.listMembers', [orgId]),
           listAssignments: (orgId, jobId) => rpc('orgs.listAssignments', [orgId, jobId]),
+        },
+        customers: {
+          list: (opts) => rpc('customers.list', [opts]),
+          get: (customerId) => rpc('customers.get', [customerId]),
+          getForJob: (jobId) => rpc('customers.getForJob', [jobId]),
+          upsert: (input) => rpc('customers.upsert', [input]),
+          listSubjects: (customerId, opts) => rpc('customers.listSubjects', [customerId, opts]),
+          upsertSubject: (customerId, input) => rpc('customers.upsertSubject', [customerId, input]),
+          linkJob: (jobId, customerId, subjectIds) => rpc('customers.linkJob', [jobId, customerId, subjectIds]),
+          listJobHistory: (customerId, opts) => rpc('customers.listJobHistory', [customerId, opts]),
         },
         ai: {
           getSettings: () => rpc('ai.getSettings'),
@@ -238,6 +250,8 @@ export function attachSandboxHostBridge(params: {
       case 'jobs.get': return { result: await sdk.jobs.get(args[0]) };
       case 'jobs.updateIntake': return { result: await sdk.jobs.updateIntake(args[0], args[1]) };
       case 'jobs.appendEstimateItems': return { result: await sdk.jobs.appendEstimateItems(args[0], args[1]) };
+      case 'jobs.getInvoiceSummary': return { result: await sdk.jobs.getInvoiceSummary(args[0]) };
+      case 'jobs.recordPayment': return { result: await sdk.jobs.recordPayment(args[0], args[1]) };
       case 'jobs.setAddonCard': return { result: await sdk.jobs.setAddonCard(args[0], args[1]) };
       case 'attachments.list': return { result: await sdk.attachments.list(args[0], args[1]) };
       case 'attachments.upload': {
@@ -270,6 +284,14 @@ export function attachSandboxHostBridge(params: {
       case 'orgs.list': return { result: await sdk.orgs.list() };
       case 'orgs.listMembers': return { result: await sdk.orgs.listMembers(args[0]) };
       case 'orgs.listAssignments': return { result: await sdk.orgs.listAssignments(args[0], args[1]) };
+      case 'customers.list': return { result: await sdk.customers.list(args[0]) };
+      case 'customers.get': return { result: await sdk.customers.get(args[0]) };
+      case 'customers.getForJob': return { result: await sdk.customers.getForJob(args[0]) };
+      case 'customers.upsert': return { result: await sdk.customers.upsert(args[0]) };
+      case 'customers.listSubjects': return { result: await sdk.customers.listSubjects(args[0], args[1]) };
+      case 'customers.upsertSubject': return { result: await sdk.customers.upsertSubject(args[0], args[1]) };
+      case 'customers.linkJob': return { result: await sdk.customers.linkJob(args[0], args[1], args[2]) };
+      case 'customers.listJobHistory': return { result: await sdk.customers.listJobHistory(args[0], args[1]) };
       case 'ai.getSettings': return { result: await sdk.ai.getSettings() };
       case 'ai.vision': {
         const input = args[0] || {};

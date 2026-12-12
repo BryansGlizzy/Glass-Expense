@@ -2,6 +2,7 @@ import db from './db.js';
 import { ValidationError } from './security.js';
 import { isUuid, getJobAccess } from './middleware.js';
 import { serverCryptoAvailable, wrapForServer, unwrapForServer } from './server-crypto.js';
+import { resolvePortalCapabilities, type CustomerKeyPermission, type PortalCapability, type PortalLevel } from '../src/crm/types.ts';
 
 /**
  * Opt-in "agent access" for an API key.
@@ -19,10 +20,41 @@ export type InvoicePermission = 'none' | 'read' | 'draft' | 'finalize';
  * `invoices` (default 'none'): what the key may do with invoices/estimates on the jobs it covers. `draft` and `finalize` need write access.
  * `research`: run AI research on jobs THIS key posts (needs write access and an endpoint in the bundle). Both are opt-in.
  */
-export interface AgentScope { access: 'read' | 'write'; all_jobs: boolean; invoices?: InvoicePermission; research?: boolean }
+export interface AgentScope {
+  access: 'read' | 'write';
+  all_jobs: boolean;
+  invoices?: InvoicePermission;
+  research?: boolean;
+  /** CRM API access for /api/agent/v1/customers/* ('none' | 'read' | 'write'). */
+  customers?: CustomerKeyPermission;
+  /** Customer Portal preset tier ('none' | 'level1' | 'level2' | 'custom'). */
+  portal_level?: PortalLevel;
+  /** Resolved granular portal capabilities granted to this key. */
+  portal_capabilities?: PortalCapability[];
+  /** When true, guest bookings auto-create Customer + Subject records even without an opt-in checkbox (default false = opt-in). */
+  auto_save_customers?: boolean;
+}
 /** Endpoint the in-process research worker may use for jobs this key creates. Sealed with the bundle, deleted with the key. */
 export interface ResearchConfig { base_url: string; model: string; api_key?: string; timeout_s: number; heading: string; prompt: string; sink?: { url: string; token?: string } }
-export interface AgentBundle { v: 1; calendar_key: string; inbox: string; jobs: Record<string, string>; research?: ResearchConfig }
+export interface PortalBundleConfig {
+  business_name?: string;
+  shop?: { name: string; address: string; phone: string; email: string; licenseNumber: string; logo?: string };
+  detail_sets?: Array<{ id: string; name: string; title: string; match: string; subjectKind?: string; portalVisible?: boolean; labelTemplate?: string; fields: Array<{ key: string; label: string; type: string; default: string }> }>;
+  payment_labels?: Record<string, string>;
+}
+export interface AgentBundle {
+  v: 1;
+  calendar_key: string;
+  inbox: string;
+  jobs: Record<string, string>;
+  research?: ResearchConfig;
+  /** Delegated 32-byte CRM data key (only present when owner opted into customers or portal access). */
+  crm_key?: string;
+  /** Delegated 32-byte CRM blind-index HMAC key (only present when owner opted into customers or portal access). */
+  crm_index_key?: string;
+  /** Safe business/schema snapshot for /api/portal/v1/config and Level 2 receipt PDF rendering. */
+  portal_config?: PortalBundleConfig;
+}
 
 const MAX_JOBS = 2000;
 const bundleAad = (keyId: string) => `agent-key|${keyId}`;
@@ -35,14 +67,38 @@ const key32 = (v: unknown, field: string): string => {
 };
 
 export function parseScope(raw: unknown): AgentScope {
-  const access = (raw as any)?.access;
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const access = r.access;
   if (access !== 'read' && access !== 'write') throw new ValidationError('agent.access must be "read" or "write"');
-  const invoices = (raw as any)?.invoices ?? 'none';
+  const invoices = r.invoices ?? 'none';
   if (!['none', 'read', 'draft', 'finalize'].includes(invoices)) throw new ValidationError('agent.invoices must be "none", "read", "draft" or "finalize"');
   if ((invoices === 'draft' || invoices === 'finalize') && access !== 'write') throw new ValidationError('Drafting or finalizing invoices needs read+write agent access');
-  const research = Boolean((raw as any)?.research);
+  const research = Boolean(r.research);
   if (research && access !== 'write') throw new ValidationError('Research on posted jobs needs read+write agent access');
-  return { access, all_jobs: Boolean((raw as any)?.all_jobs), invoices, research };
+
+  const customers: CustomerKeyPermission = r.customers ?? 'none';
+  if (!['none', 'read', 'write'].includes(customers)) throw new ValidationError('agent.customers must be "none", "read" or "write"');
+  if (customers === 'write' && access !== 'write') throw new ValidationError('Writing customers needs read+write agent access');
+
+  const portalLevel: PortalLevel = r.portal_level ?? 'none';
+  if (!['none', 'level1', 'level2', 'custom'].includes(portalLevel)) {
+    throw new ValidationError('agent.portal_level must be "none", "level1", "level2" or "custom"');
+  }
+  const portalCapabilities = resolvePortalCapabilities(portalLevel, Array.isArray(r.portal_capabilities) ? r.portal_capabilities : undefined);
+  if (portalCapabilities.includes('portal:bookings') && access !== 'write') {
+    throw new ValidationError('Portal booking access requires read+write agent access');
+  }
+  const autoSaveCustomers = Boolean(r.auto_save_customers);
+
+  return {
+    access,
+    all_jobs: Boolean(r.all_jobs),
+    invoices,
+    research,
+    ...(customers !== 'none' ? { customers } : {}),
+    ...(portalLevel !== 'none' ? { portal_level: portalLevel, portal_capabilities: portalCapabilities } : {}),
+    ...(autoSaveCustomers ? { auto_save_customers: true } : {}),
+  };
 }
 
 const text = (v: unknown, field: string, max: number, required = false): string => {
@@ -74,7 +130,23 @@ export function parseBundle(raw: any, userId: string, requireCrypto = true): Age
     jobs[id] = key32(jobsIn[id], `jobs.${id}`);
   }
   const research = parseResearchConfig(raw?.research);
-  return { v: 1, calendar_key: key32(raw?.calendar_key, 'calendar_key'), inbox: key32(raw?.inbox, 'inbox'), jobs, ...(research ? { research } : {}) };
+  const crm_key = raw?.crm_key !== undefined ? key32(raw.crm_key, 'crm_key') : undefined;
+  const crm_index_key = raw?.crm_index_key !== undefined ? key32(raw.crm_index_key, 'crm_index_key') : undefined;
+  if ((crm_key && !crm_index_key) || (!crm_key && crm_index_key)) {
+    throw new ValidationError('crm_key and crm_index_key must be provided together');
+  }
+  const portal_config = raw?.portal_config && typeof raw.portal_config === 'object' && !Array.isArray(raw.portal_config)
+    ? (raw.portal_config as PortalBundleConfig)
+    : undefined;
+  return {
+    v: 1,
+    calendar_key: key32(raw?.calendar_key, 'calendar_key'),
+    inbox: key32(raw?.inbox, 'inbox'),
+    jobs,
+    ...(research ? { research } : {}),
+    ...(crm_key && crm_index_key ? { crm_key, crm_index_key } : {}),
+    ...(portal_config ? { portal_config } : {}),
+  };
 }
 
 export const sealBundle = (keyId: string, b: AgentBundle): string => wrapForServer(Buffer.from(JSON.stringify(b), 'utf8'), bundleAad(keyId));
@@ -90,5 +162,12 @@ export function mergeBundle(keyId: string, userId: string, incoming: AgentBundle
   const current = openBundle(keyId, row.agent_bundle);
   const jobs = { ...current.jobs, ...incoming.jobs };
   for (const id of Object.keys(jobs)) if (!getJobAccess(id, userId)) delete jobs[id];
-  db.prepare('UPDATE api_keys SET agent_bundle = ? WHERE id = ?').run(sealBundle(keyId, { ...current, jobs, ...(incoming.research ? { research: incoming.research } : {}) }), keyId);
+  const merged: AgentBundle = {
+    ...current,
+    jobs,
+    ...(incoming.research ? { research: incoming.research } : {}),
+    ...(incoming.crm_key && incoming.crm_index_key ? { crm_key: incoming.crm_key, crm_index_key: incoming.crm_index_key } : {}),
+    ...(incoming.portal_config ? { portal_config: incoming.portal_config } : {}),
+  };
+  db.prepare('UPDATE api_keys SET agent_bundle = ? WHERE id = ?').run(sealBundle(keyId, merged), keyId);
 }

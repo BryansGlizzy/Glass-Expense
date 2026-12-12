@@ -55,7 +55,8 @@ export function renderPdf(
 export function renderSheet(rawInvoice: Invoice, s: InvoicingSettings): { model: SheetModel; payLines: Array<{ text: string; url?: string }>; paymentBoxes: string[] } {
   const invoice = withShop(rawInvoice, s);
   const pay = payInfo(invoice, s);
-  return { model: buildSheetModel(invoice, calculateTotals(invoice), sheetLabelsFor(s), { logo: s.shop.logo }), payLines: pay.options.map(o => ({ text: o.text, url: o.url })), paymentBoxes: pay.boxes };
+  const paymentLabels = Object.fromEntries(Object.entries(s.payments).map(([k, v]) => [k, v.label]));
+  return { model: buildSheetModel(invoice, calculateTotals(invoice), sheetLabelsFor(s), { logo: s.shop.logo, paymentLabels }), payLines: pay.options.map(o => ({ text: o.text, url: o.url })), paymentBoxes: pay.boxes };
 }
 
 const docTitle = (i: Invoice) => (i.meta.docType === 'estimate' ? 'Estimate' : isPaidInvoice(i) ? 'Receipt' : 'Invoice');

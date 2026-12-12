@@ -291,7 +291,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
               {current.recordId && <Btn size="sm" disabled={!canEdit || sendBlocked || dirty} title={dirty ? 'Save first' : sendBlocked ? 'Verify the AI-drafted lines first' : ''} onClick={() => setModal('send')}><Send className="w-3.5 h-3.5" />Send</Btn>}
               {canEdit && job && <Btn size="sm" variant="ghost" onClick={refresh}><RefreshCw className="w-3.5 h-3.5" />Refresh from job</Btn>}
               {canEdit && job && <Btn size="sm" variant="ghost" onClick={addExpenseParts}><PackageIcon className="w-3.5 h-3.5" />Parts from expenses</Btn>}
-              {!isEstimate && (sum.paid > 0) && <span className="text-xs text-gray-400">Paid {formatCurrency(sum.paid)} · balance {formatCurrency(sum.balance)}{sum.taxCollected > 0 ? ` · tax collected ${formatCurrency(sum.taxCollected)}` : ''}</span>}
+              {(sum.paid > 0) && <span className="text-xs text-gray-400">Paid {formatCurrency(sum.paid)} · balance {formatCurrency(sum.balance)}{sum.taxCollected > 0 ? ` · tax collected ${formatCurrency(sum.taxCollected)}` : ''}</span>}
             </div>
 
             {needsVerify && canEdit && (

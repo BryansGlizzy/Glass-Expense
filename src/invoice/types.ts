@@ -35,6 +35,8 @@ export interface InvoiceMeta {
    * 1 = the original design (default). 2 is reserved for the optional hardening in P8.
    */
   layout: 1 | 2;
+  /** When multiple vehicles are present on the invoice, start each vehicle on its own page in print & PDF (default true). */
+  pagePerVehicle?: boolean;
 }
 
 export interface Party {
@@ -59,12 +61,20 @@ export interface Vehicle {
   serviceAdvisor: string;
 }
 
+export interface InvoiceVehicle extends Vehicle {
+  id: string;
+  /** Optional custom detail fields for this vehicle when using a detail-field preset. */
+  details?: DetailField[];
+}
+
 export interface LaborItem {
   id: string;
   description: string;
   technician: string;
   hours: number;
   rate: number;
+  /** Optional link to a specific vehicle in `invoice.vehicles` for multi-vehicle invoices. */
+  vehicleId?: string;
 }
 
 export interface PartItem {
@@ -73,6 +83,8 @@ export interface PartItem {
   description: string;
   quantity: number;
   unitPrice: number;
+  /** Optional link to a specific vehicle in `invoice.vehicles` for multi-vehicle invoices. */
+  vehicleId?: string;
 }
 
 export interface InvoiceSettings {
@@ -129,6 +141,8 @@ export interface Invoice {
   fees?: FeeLine[];
   /** Present = custom detail fields instead of the fixed vehicle box. */
   details?: InvoiceDetails;
+  /** Present when multiple vehicles are billed on the same document (vehicles[0] mirrors primary `vehicle`/`details`). */
+  vehicles?: InvoiceVehicle[];
   ge?: GeBlock;
 }
 

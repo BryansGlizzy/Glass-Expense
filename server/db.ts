@@ -893,6 +893,96 @@ db.exec(`
 try { db.exec('ALTER TABLE installed_addons ADD COLUMN source_repo TEXT'); } catch { /* already exists */ }
 try { db.exec('ALTER TABLE users ADD COLUMN can_install_addons INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
 
+// ── Standardized Customer & Saved Variables ("Subjects") Platform ───────────
+addColumn('jobs', 'customer_id', 'TEXT');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    org_id TEXT,
+    email_hash TEXT,
+    phone_hash TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    enc TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id) REFERENCES orgs (id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS customer_accounts (
+    customer_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    email_hash TEXT NOT NULL,
+    password_hash TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    token_version INTEGER NOT NULL DEFAULT 0,
+    last_login_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
+    UNIQUE (owner_id, email_hash)
+  );
+
+  CREATE TABLE IF NOT EXISTS customer_subjects (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'custom',
+    schema_key TEXT NOT NULL DEFAULT '',
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    enc TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS job_subjects (
+    job_id TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job_id, subject_id),
+    FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE,
+    FOREIGN KEY (subject_id) REFERENCES customer_subjects (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS job_customer_access (
+    job_id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    wrapped_customer_key TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE,
+    FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS customer_auth_tokens (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at DATETIME NOT NULL,
+    consumed_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_customers_owner ON customers (owner_id, status);
+  CREATE INDEX IF NOT EXISTS idx_customers_owner_email ON customers (owner_id, email_hash);
+  CREATE INDEX IF NOT EXISTS idx_customers_owner_phone ON customers (owner_id, phone_hash);
+  CREATE INDEX IF NOT EXISTS idx_subjects_customer ON customer_subjects (customer_id, is_archived);
+  CREATE INDEX IF NOT EXISTS idx_jobs_customer ON jobs (customer_id);
+  CREATE INDEX IF NOT EXISTS idx_job_subjects_subject ON job_subjects (subject_id);
+  CREATE INDEX IF NOT EXISTS idx_customer_auth_tokens_cust ON customer_auth_tokens (customer_id, kind);
+`);
+
 // Accounts registered before this release are on kdf_version 1; everything created from now on is v2.
 db.exec("UPDATE users SET kdf_version = 1 WHERE kdf_version IS NULL");
 db.exec("UPDATE users SET e2ee_version = 1 WHERE e2ee_version IS NULL");

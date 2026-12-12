@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ClipboardList, User, Car, Wrench, Package, Settings2, StickyNote, Plus, X, ListChecks } from 'lucide-react';
-import type { FeeKind, FeeLine, Invoice, InvoiceStatus, LaborItem, PartItem } from '../../invoice/types';
+import type { FeeKind, FeeLine, Invoice, InvoiceStatus, InvoiceVehicle, LaborItem, PartItem } from '../../invoice/types';
 import { FEE_KINDS, INVOICE_STATUSES, statusLabel } from '../../invoice/types';
 import { addLaborItem, addPartItem, createId, removeLaborItem, removePartItem, updateLaborItem, updatePartItem } from '../../invoice/model';
 import { calculateTotals } from '../../invoice/totals';
@@ -102,6 +102,30 @@ function DetailSetPicker({ invoice, sets, intake, onChange }: { invoice: Invoice
   );
 }
 
+function primaryAsInvoiceVehicle(inv: Invoice): InvoiceVehicle {
+  if (inv.details && inv.details.fields.length > 0) {
+    const byKey = new Map(inv.details.fields.map(f => [f.key, f.value]));
+    return {
+      id: 'veh-1',
+      year: byKey.get('year') || inv.vehicle.year || '',
+      make: byKey.get('make') || inv.vehicle.make || '',
+      model: byKey.get('model') || inv.vehicle.model || '',
+      vin: byKey.get('vin') || inv.vehicle.vin || '',
+      licensePlate: byKey.get('license_plate') || inv.vehicle.licensePlate || '',
+      mileage: byKey.get('mileage') || inv.vehicle.mileage || '',
+      engine: byKey.get('engine') || inv.vehicle.engine || '',
+      serviceAdvisor: byKey.get('service_advisor') || inv.vehicle.serviceAdvisor || '',
+      details: inv.details.fields.map(f => ({ ...f })),
+    };
+  }
+  return { id: 'veh-1', ...inv.vehicle };
+}
+
+function vehicleShortLabel(v: InvoiceVehicle, idx: number): string {
+  const ymm = [v.year, v.make, v.model].filter(Boolean).join(' ').trim();
+  return ymm ? `#${idx + 1} ${ymm}` : `Vehicle ${idx + 1}`;
+}
+
 export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourlyRate, fromWebsite, feeTemplates, labels, detailSets = [], intake = null }: EditorProps) {
   const totals = calculateTotals(inv);
   const aiIds = new Set(geOf(inv).ai?.lineIds ?? []);
@@ -110,6 +134,80 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
   const docWord = inv.meta.docType === 'estimate' ? 'Estimate' : 'Invoice';
   const dynamic = Array.isArray(inv.fees);
   const setDetail = (key: string, value: string) => onChange(i => (i.details ? { ...i, details: { ...i.details, fields: i.details.fields.map(f => (f.key === key ? { ...f, value } : f)) } } : i));
+
+  const multiVehicles = Array.isArray(inv.vehicles) && inv.vehicles.length > 1 ? inv.vehicles : null;
+  const [activeVehicleIdx, setActiveVehicleIdx] = useState(0);
+  const safeVehicleIdx = multiVehicles ? Math.min(activeVehicleIdx, multiVehicles.length - 1) : 0;
+
+  const handleAddVehicle = () => {
+    onChange(i => {
+      const baseList: InvoiceVehicle[] = Array.isArray(i.vehicles) && i.vehicles.length > 0
+        ? i.vehicles
+        : [primaryAsInvoiceVehicle(i)];
+      const blank: InvoiceVehicle = {
+        id: createId('veh'),
+        year: '', make: '', model: '', vin: '', licensePlate: '', mileage: '', engine: '', serviceAdvisor: '',
+        ...(i.details?.fields.length ? { details: i.details.fields.map(f => ({ ...f, value: '' })) } : {}),
+      };
+      const next = [...baseList, blank];
+      setActiveVehicleIdx(next.length - 1);
+      // Tag previously untagged lines to vehicle 1 when upgrading from 1 -> 2 vehicles so Page 1 stays complete
+      const firstId = baseList[0].id;
+      const laborItems = baseList.length === 1 ? i.laborItems.map(l => (l.vehicleId ? l : { ...l, vehicleId: firstId })) : i.laborItems;
+      const partItems = baseList.length === 1 ? i.partItems.map(p => (p.vehicleId ? p : { ...p, vehicleId: firstId })) : i.partItems;
+      return { ...i, vehicles: next, laborItems, partItems, meta: { ...i.meta, pagePerVehicle: i.meta.pagePerVehicle ?? true } };
+    });
+  };
+
+  const updateMultiVehicle = (idx: number, patch: Partial<InvoiceVehicle>) => {
+    onChange(i => {
+      if (!Array.isArray(i.vehicles)) return i;
+      const next = i.vehicles.map((v, k) => {
+        if (k !== idx) return v;
+        const updated: InvoiceVehicle = { ...v, ...patch };
+        if (updated.details) {
+          const map: Record<string, string> = {
+            year: updated.year, make: updated.make, model: updated.model, vin: updated.vin,
+            license_plate: updated.licensePlate, mileage: updated.mileage, engine: updated.engine, service_advisor: updated.serviceAdvisor,
+          };
+          updated.details = updated.details.map(f => (f.key in map ? { ...f, value: map[f.key] } : f));
+        }
+        return updated;
+      });
+      const first = next[0];
+      return {
+        ...i,
+        vehicles: next,
+        ...(idx === 0 && first ? {
+          vehicle: { year: first.year, make: first.make, model: first.model, vin: first.vin, licensePlate: first.licensePlate, mileage: first.mileage, engine: first.engine, serviceAdvisor: first.serviceAdvisor },
+          ...(i.details && first.details ? { details: { ...i.details, fields: first.details } } : {}),
+        } : {}),
+      };
+    });
+  };
+
+  const removeMultiVehicle = (idx: number) => {
+    onChange(i => {
+      if (!Array.isArray(i.vehicles) || i.vehicles.length <= 1) return i;
+      const removedId = i.vehicles[idx]?.id;
+      const next = i.vehicles.filter((_, k) => k !== idx);
+      setActiveVehicleIdx(Math.max(0, Math.min(idx, next.length - 1)));
+      const first = next[0];
+      const laborItems = i.laborItems.map(l => (l.vehicleId === removedId ? { ...l, vehicleId: undefined } : l));
+      const partItems = i.partItems.map(p => (p.vehicleId === removedId ? { ...p, vehicleId: undefined } : p));
+      if (next.length === 1 && first) {
+        return {
+          ...i,
+          vehicles: undefined,
+          vehicle: { year: first.year, make: first.make, model: first.model, vin: first.vin, licensePlate: first.licensePlate, mileage: first.mileage, engine: first.engine, serviceAdvisor: first.serviceAdvisor },
+          ...(i.details && first.details ? { details: { ...i.details, fields: first.details } } : {}),
+          laborItems: laborItems.map(l => ({ ...l, vehicleId: undefined })),
+          partItems: partItems.map(p => ({ ...p, vehicleId: undefined })),
+        };
+      }
+      return { ...i, vehicles: next, laborItems, partItems };
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -135,10 +233,82 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
         </div>
       </Card>
 
-      {inv.details ? (
+      {multiVehicles ? (
+        <Card
+          title={`Vehicles (${multiVehicles.length})`}
+          icon={<Car className="w-4 h-4 text-[#7c3bed]" />}
+          right={readOnly ? undefined : (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={inv.meta.pagePerVehicle !== false}
+                  onChange={e => onChange(set('meta', { pagePerVehicle: e.target.checked }))}
+                />
+                <span>Page per vehicle</span>
+              </label>
+              <Btn size="sm" onClick={handleAddVehicle}><Plus className="w-3.5 h-3.5" />Add Vehicle</Btn>
+            </div>
+          )}
+        >
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {multiVehicles.map((mv, idx) => (
+              <div key={mv.id} className={`inline-flex items-center rounded-xl border text-xs ${idx === safeVehicleIdx ? 'border-[#7c3bed] bg-[#7c3bed]/20 text-white' : 'border-white/10 bg-white/5 text-gray-300'}`}>
+                <button type="button" className="px-3 py-1.5 font-medium" onClick={() => setActiveVehicleIdx(idx)}>
+                  {vehicleShortLabel(mv, idx)}
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    aria-label={`Remove vehicle ${idx + 1}`}
+                    className="pr-2 pl-0.5 text-gray-400 hover:text-red-400"
+                    onClick={() => removeMultiVehicle(idx)}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          {(() => {
+            const cur = multiVehicles[safeVehicleIdx];
+            if (!cur) return null;
+            return (
+              <>
+                <div className="grid grid-cols-3 gap-3 mb-3">
+                  <Field label="Year"><TextIn {...dis} value={cur.year} onChange={v => updateMultiVehicle(safeVehicleIdx, { year: v })} /></Field>
+                  <Field label="Make"><TextIn {...dis} value={cur.make} onChange={v => updateMultiVehicle(safeVehicleIdx, { make: v })} /></Field>
+                  <Field label="Model"><TextIn {...dis} value={cur.model} onChange={v => updateMultiVehicle(safeVehicleIdx, { model: v })} /></Field>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                  <div>
+                    <Field label="VIN (17 Characters)"><TextIn {...dis} className="font-mono" maxLength={17} value={cur.vin} onChange={v => updateMultiVehicle(safeVehicleIdx, { vin: v })} /></Field>
+                    <VinBadge vin={cur.vin} />
+                  </div>
+                  <Field label="License Plate"><TextIn {...dis} className="font-mono" value={cur.licensePlate} onChange={v => updateMultiVehicle(safeVehicleIdx, { licensePlate: v })} /></Field>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Field label="Mileage (Odometer)"><TextIn {...dis} value={cur.mileage} onChange={v => updateMultiVehicle(safeVehicleIdx, { mileage: v })} /></Field>
+                  <Field label="Engine / Trim"><TextIn {...dis} value={cur.engine} onChange={v => updateMultiVehicle(safeVehicleIdx, { engine: v })} /></Field>
+                  <Field label="Service Advisor"><TextIn {...dis} value={cur.serviceAdvisor} onChange={v => updateMultiVehicle(safeVehicleIdx, { serviceAdvisor: v })} /></Field>
+                </div>
+              </>
+            );
+          })()}
+        </Card>
+      ) : inv.details ? (
         // The user's own detail fields (Settings → Invoices → Detail field presets). The card shows when it has fields or presets exist to choose from.
         (inv.details.fields.length > 0 || (detailSets.length > 0 && !readOnly)) && (
-          <Card title={inv.details.title || 'Details'} icon={<Car className="w-4 h-4 text-[#7c3bed]" />} right={readOnly ? undefined : <DetailSetPicker invoice={inv} sets={detailSets} intake={intake} onChange={onChange} />}>
+          <Card
+            title={inv.details.title || 'Details'}
+            icon={<Car className="w-4 h-4 text-[#7c3bed]" />}
+            right={readOnly ? undefined : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <DetailSetPicker invoice={inv} sets={detailSets} intake={intake} onChange={onChange} />
+                <Btn size="sm" onClick={handleAddVehicle}><Plus className="w-3.5 h-3.5" />Add Vehicle</Btn>
+              </div>
+            )}
+          >
             {inv.details.fields.length === 0 && <p className="text-xs text-gray-500">No detail fields on this document yet. Choose a preset above.</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {inv.details.fields.map(f => (
@@ -149,7 +319,16 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
             </div>
           </Card>)
       ) : (
-        <Card title="Vehicle Details" icon={<Car className="w-4 h-4 text-[#7c3bed]" />} right={readOnly ? undefined : <DetailSetPicker invoice={inv} sets={detailSets} intake={intake} onChange={onChange} />}>
+        <Card
+          title="Vehicle Details"
+          icon={<Car className="w-4 h-4 text-[#7c3bed]" />}
+          right={readOnly ? undefined : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <DetailSetPicker invoice={inv} sets={detailSets} intake={intake} onChange={onChange} />
+              <Btn size="sm" onClick={handleAddVehicle}><Plus className="w-3.5 h-3.5" />Add Vehicle</Btn>
+            </div>
+          )}
+        >
           <div className="grid grid-cols-3 gap-3 mb-3">
             <Field label="Year"><TextIn {...dis} value={inv.vehicle.year} onChange={v => onChange(set('vehicle', { year: v }))} /></Field>
             <Field label="Make"><TextIn {...dis} value={inv.vehicle.make} onChange={v => onChange(set('vehicle', { make: v }))} /></Field>
@@ -168,13 +347,25 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
       )}
 
       <Card flush title="Labor & Services" icon={<Wrench className="w-4 h-4 text-[#7c3bed]" />}
-        right={<Btn size="sm" {...dis} onClick={() => onChange(i => addLaborItem(i, { rate: hourlyRate }))}><Plus className="w-3.5 h-3.5" />Add Labor</Btn>}>
+        right={<Btn size="sm" {...dis} onClick={() => onChange(i => addLaborItem(i, { rate: hourlyRate, ...(multiVehicles?.[safeVehicleIdx] ? { vehicleId: multiVehicles[safeVehicleIdx].id } : {}) }))}><Plus className="w-3.5 h-3.5" />Add Labor</Btn>}>
         <div className="overflow-x-auto"><table className="w-full text-sm min-w-[640px]">
-          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400"><th className="px-3 py-2">Service Description</th><th className="px-2 py-2 w-36">Technician</th><th className="px-2 py-2 w-20">Hours</th><th className="px-2 py-2 w-24">Rate ($)</th><th className="px-2 py-2 w-24 text-right">Line Total</th><th className="w-10" /></tr></thead>
-          <tbody>{inv.laborItems.length === 0 && <tr><td colSpan={6} className="px-3 py-5 text-center text-gray-500 text-xs">No labor services added. Click “Add Labor” or choose a service package.</td></tr>}
+          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
+            <th className="px-3 py-2">Service Description</th>
+            {multiVehicles && <th className="px-2 py-2 w-36">Vehicle</th>}
+            <th className="px-2 py-2 w-36">Technician</th><th className="px-2 py-2 w-20">Hours</th><th className="px-2 py-2 w-24">Rate ($)</th><th className="px-2 py-2 w-24 text-right">Line Total</th><th className="w-10" />
+          </tr></thead>
+          <tbody>{inv.laborItems.length === 0 && <tr><td colSpan={multiVehicles ? 7 : 6} className="px-3 py-5 text-center text-gray-500 text-xs">No labor services added. Click “Add Labor” or choose a service package.</td></tr>}
             {inv.laborItems.map((l: LaborItem) => (
               <tr key={l.id} className={`border-t border-white/5 ${aiIds.has(l.id) ? 'border-l-2 border-l-violet-400 bg-violet-500/5' : ''}`}>
                 <td className="px-3 py-1.5"><TextIn {...dis} placeholder="Service description" value={l.description} onChange={v => onChange(i => updateLaborItem(i, l.id, { description: v }))} /></td>
+                {multiVehicles && (
+                  <td className="px-2 py-1.5">
+                    <select {...dis} aria-label="Vehicle" className={inputCls} value={l.vehicleId || ''} onChange={e => onChange(i => updateLaborItem(i, l.id, { vehicleId: e.target.value || undefined }))}>
+                      <option value="">General</option>
+                      {multiVehicles.map((mv, idx) => <option key={mv.id} value={mv.id}>{vehicleShortLabel(mv, idx)}</option>)}
+                    </select>
+                  </td>
+                )}
                 <td className="px-2 py-1.5"><TextIn {...dis} placeholder="Technician" value={l.technician} onChange={v => onChange(i => updateLaborItem(i, l.id, { technician: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="0.1" min="0" value={l.hours} onChange={v => onChange(i => updateLaborItem(i, l.id, { hours: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="1" min="0" value={l.rate} onChange={v => onChange(i => updateLaborItem(i, l.id, { rate: v }))} /></td>
@@ -184,14 +375,26 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
       </Card>
 
       <Card flush title="Parts & Materials" icon={<Package className="w-4 h-4 text-[#7c3bed]" />}
-        right={<Btn size="sm" {...dis} onClick={() => onChange(i => addPartItem(i))}><Plus className="w-3.5 h-3.5" />Add Part</Btn>}>
+        right={<Btn size="sm" {...dis} onClick={() => onChange(i => addPartItem(i, { ...(multiVehicles?.[safeVehicleIdx] ? { vehicleId: multiVehicles[safeVehicleIdx].id } : {}) }))}><Plus className="w-3.5 h-3.5" />Add Part</Btn>}>
         <div className="overflow-x-auto"><table className="w-full text-sm min-w-[640px]">
-          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400"><th className="px-3 py-2 w-32">Part #</th><th className="px-2 py-2">Description</th><th className="px-2 py-2 w-20">Qty</th><th className="px-2 py-2 w-28">Unit Price ($)</th><th className="px-2 py-2 w-24 text-right">Line Total</th><th className="w-10" /></tr></thead>
-          <tbody>{inv.partItems.length === 0 && <tr><td colSpan={6} className="px-3 py-5 text-center text-gray-500 text-xs">No parts or materials added. Click “Add Part”.</td></tr>}
+          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
+            <th className="px-3 py-2 w-32">Part #</th><th className="px-2 py-2">Description</th>
+            {multiVehicles && <th className="px-2 py-2 w-36">Vehicle</th>}
+            <th className="px-2 py-2 w-20">Qty</th><th className="px-2 py-2 w-28">Unit Price ($)</th><th className="px-2 py-2 w-24 text-right">Line Total</th><th className="w-10" />
+          </tr></thead>
+          <tbody>{inv.partItems.length === 0 && <tr><td colSpan={multiVehicles ? 7 : 6} className="px-3 py-5 text-center text-gray-500 text-xs">No parts or materials added. Click “Add Part”.</td></tr>}
             {inv.partItems.map((p: PartItem) => (
               <tr key={p.id} className={`border-t border-white/5 ${aiIds.has(p.id) ? 'border-l-2 border-l-violet-400 bg-violet-500/5' : ''}`}>
                 <td className="px-3 py-1.5"><TextIn {...dis} className="font-mono" placeholder="Part #" value={p.partNumber} onChange={v => onChange(i => updatePartItem(i, p.id, { partNumber: v }))} /></td>
                 <td className="px-2 py-1.5"><TextIn {...dis} placeholder="Part description" value={p.description} onChange={v => onChange(i => updatePartItem(i, p.id, { description: v }))} /></td>
+                {multiVehicles && (
+                  <td className="px-2 py-1.5">
+                    <select {...dis} aria-label="Vehicle" className={inputCls} value={p.vehicleId || ''} onChange={e => onChange(i => updatePartItem(i, p.id, { vehicleId: e.target.value || undefined }))}>
+                      <option value="">General</option>
+                      {multiVehicles.map((mv, idx) => <option key={mv.id} value={mv.id}>{vehicleShortLabel(mv, idx)}</option>)}
+                    </select>
+                  </td>
+                )}
                 <td className="px-2 py-1.5"><NumIn {...dis} step="1" min="0" value={p.quantity} onChange={v => onChange(i => updatePartItem(i, p.id, { quantity: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="0.01" min="0" value={p.unitPrice} onChange={v => onChange(i => updatePartItem(i, p.id, { unitPrice: v }))} /></td>
                 <td className="px-2 py-1.5 text-right tabular-nums text-gray-200">{money(p.quantity * p.unitPrice)}</td>

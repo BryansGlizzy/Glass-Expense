@@ -12,6 +12,10 @@ import { normalizeInvoice } from '../src/invoice/normalize.ts';
 import { addEvent, withGe } from '../src/invoice/ge.ts';
 import { confirmEstimate, ConfirmError, isFinal } from '../src/invoice/review.ts';
 import type { Invoice } from '../src/invoice/types.ts';
+import {
+  linkJobToCustomerServer, resolveCustomerForBookingServer,
+} from './crm-core.js';
+import { resolvePortalCapabilities, SUBJECT_KINDS, type SubjectKind } from '../src/crm/types.ts';
 
 /**
  * The agent permission model as a module (docs/DOCUMENTATION.md §13.11 / D19). Both the HTTP routes (routes/agent.ts) and the
@@ -19,7 +23,16 @@ import type { Invoice } from '../src/invoice/types.ts';
  * bundle opens, which jobs it may touch, and the append-only / estimate-only rules. No HTTP self-call, no second code path.
  */
 
-export interface Agent { keyId: string; scope: AgentScope; jobKeys: Map<string, Buffer>; calendarKey: Buffer; inbox: Buffer; bundle: AgentBundle }
+export interface Agent {
+  keyId: string;
+  scope: AgentScope;
+  jobKeys: Map<string, Buffer>;
+  calendarKey: Buffer;
+  inbox: Buffer;
+  bundle: AgentBundle;
+  crmKey?: Buffer;
+  crmIndexKey?: Buffer;
+}
 
 export const MAX_BATCH = 100;
 export const MAX_AMOUNT = 1_000_000_000;
@@ -31,8 +44,27 @@ const b64 = (s: string) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 
 export function openAgent(rec: { id: string; agent_bundle: string; agent_scope: string }): Agent {
   const bundle = openBundle(rec.id, rec.agent_bundle);
   const raw = JSON.parse(rec.agent_scope) as Partial<AgentScope>;
-  const scope: AgentScope = { access: raw.access === 'write' ? 'write' : 'read', all_jobs: Boolean(raw.all_jobs), invoices: (['read', 'draft', 'finalize'] as const).includes(raw.invoices as any) ? raw.invoices! : 'none', research: Boolean(raw.research) };
-  return { keyId: rec.id, scope, calendarKey: b64(bundle.calendar_key), inbox: b64(bundle.inbox), jobKeys: new Map(Object.entries(bundle.jobs).map(([id, k]) => [id, b64(k)])), bundle };
+  const portalLevel = (['none', 'level1', 'level2', 'custom'] as const).includes(raw.portal_level as any) ? raw.portal_level! : 'none';
+  const portalCapabilities = resolvePortalCapabilities(portalLevel, raw.portal_capabilities);
+  const scope: AgentScope = {
+    access: raw.access === 'write' ? 'write' : 'read',
+    all_jobs: Boolean(raw.all_jobs),
+    invoices: (['read', 'draft', 'finalize'] as const).includes(raw.invoices as any) ? raw.invoices! : 'none',
+    research: Boolean(raw.research),
+    customers: (['none', 'read', 'write'] as const).includes(raw.customers as any) ? raw.customers! : 'none',
+    portal_level: portalLevel,
+    portal_capabilities: portalCapabilities,
+    auto_save_customers: Boolean(raw.auto_save_customers),
+  };
+  return {
+    keyId: rec.id,
+    scope,
+    calendarKey: b64(bundle.calendar_key),
+    inbox: b64(bundle.inbox),
+    jobKeys: new Map(Object.entries(bundle.jobs).map(([id, k]) => [id, b64(k)])),
+    bundle,
+    ...(bundle.crm_key && bundle.crm_index_key ? { crmKey: b64(bundle.crm_key), crmIndexKey: b64(bundle.crm_index_key) } : {}),
+  };
 }
 
 // ── Job blob ────────────────────────────────────────────────────────────────
@@ -216,6 +248,43 @@ export function createJob(a: Agent, userId: string, b: any, io: Server | null): 
     db.prepare('UPDATE api_keys SET agent_bundle = ? WHERE id = ?').run(sealBundle(a.keyId, bundle), a.keyId);
   })();
   a.jobKeys.set(id, jobKey);
+
+  // Standardized Customer & Saved Subject linking:
+  //  - Opt-in by default (`save_customer: true` from form checkbox, OR key configured with `auto_save_customers: true`).
+  //  - Even when `save_customer` is false, if an existing customer matches by blind index, silently link the job
+  //    without exposing any saved customer data back to unauthenticated callers.
+  if (a.crmKey && a.crmIndexKey) {
+    const shouldSave = b.save_customer === true || Boolean(a.scope.auto_save_customers);
+    const explicitCustomerId = typeof b.customer_id === 'string' && isUuid(b.customer_id) ? b.customer_id : undefined;
+    const explicitSubjectIds = Array.isArray(b.subject_ids)
+      ? b.subject_ids.map(String).filter(isUuid).slice(0, 20)
+      : undefined;
+    const subjectKind: SubjectKind | undefined = (SUBJECT_KINDS as readonly string[]).includes(String(b.subject_kind))
+      ? (b.subject_kind as SubjectKind)
+      : undefined;
+    const schemaKey = typeof b.schema_key === 'string' ? b.schema_key.trim().slice(0, 64) : undefined;
+    try {
+      const linked = resolveCustomerForBookingServer({
+        ownerId: userId,
+        crmKey: a.crmKey,
+        crmIndexKey: a.crmIndexKey,
+        intake,
+        explicitCustomerId,
+        explicitSubjectIds,
+        rawName,
+        rawEmail,
+        rawPhone,
+        rawAddress,
+        shouldSave,
+        subjectKind,
+        schemaKey,
+      });
+      if (linked.customerId) {
+        linkJobToCustomerServer(id, jobKey, a.crmKey, linked.customerId, linked.subjectIds);
+      }
+    } catch { /* customer linking must never break job creation */ }
+  }
+
   void syncJobToGoogle(userId, id).catch(() => {});
   for (const hook of jobCreatedHooks) { try { hook({ agent: a, userId, jobId: id, blob }); } catch { /* hooks must never break job creation */ } }
   void io;

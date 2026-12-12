@@ -6,7 +6,7 @@ import AccountModeModal from './AccountModeModal';
 import React, { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { LogOut, Home, ShieldAlert, Menu, X, Settings as SettingsIcon, CreditCard, Terminal, LayoutGrid, Puzzle } from 'lucide-react';
+import { LogOut, Home, ShieldAlert, Menu, X, Settings as SettingsIcon, CreditCard, Terminal, LayoutGrid, Puzzle, Users } from 'lucide-react';
 import { loadEnabledAddons } from '../addons/registry';
 import type { AddonSummary } from '../addons/types';
 import { motion, AnimatePresence } from 'motion/react';
@@ -154,6 +154,15 @@ export default function Layout() {
                   <span>Admin</span>
                 </Link>
               )}
+
+              <Link
+                to="/customers"
+                className="flex items-center space-x-2 text-sm text-gray-400 hover:text-white transition-colors"
+                title="Recurring Customers & Saved Assets"
+              >
+                <Users className="w-4 h-4" />
+                <span>Customers</span>
+              </Link>
 
               <Link
                 to="/settings"
@@ -314,6 +323,16 @@ export default function Layout() {
                         <span className="font-medium">Admin Portal</span>
                       </Link>
                     )}
+
+                    <Link
+                      to="/customers"
+                      className="flex items-center space-x-3 p-3.5 rounded-2xl bg-white/5 border border-white/5 hover:bg-white/10 transition-all active:scale-[0.98]"
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-[#7c3bed]/10 flex items-center justify-center">
+                        <Users className="w-4 h-4 text-[#7c3bed]" />
+                      </div>
+                      <span className="font-medium">Customers</span>
+                    </Link>
 
                     <Link
                       to="/settings"

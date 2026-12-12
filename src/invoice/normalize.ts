@@ -1,5 +1,5 @@
 import { createId } from './model';
-import { DISCOUNT_TYPES, DOC_TYPES, FEE_KINDS, FIELD_TYPES, INVOICE_STATUSES, type DetailField, type FeeLine, type GeBlock, type Invoice, type InvoiceDetails, type LaborItem, type PartItem } from './types';
+import { DISCOUNT_TYPES, DOC_TYPES, FEE_KINDS, FIELD_TYPES, INVOICE_STATUSES, type DetailField, type FeeLine, type GeBlock, type Invoice, type InvoiceDetails, type InvoiceVehicle, type LaborItem, type PartItem } from './types';
 
 /**
  * `normalizeInvoice` is the single gate for every invoice that did not come from this editor: files the user imports,
@@ -19,7 +19,7 @@ export const LIMITS = {
   maxMoney: 1_000_000_000,
   maxHours: 100_000,
   maxQuantity: 1_000_000,
-  maxLines: 500, maxFees: 20, maxFields: 30,
+  maxLines: 500, maxFees: 20, maxFields: 30, maxVehicles: 20,
   name: 200, phone: 50, email: 254, address: 500, shortField: 100,
   description: 1000, notes: 5000, terms: 20_000,
   id: 64,
@@ -99,6 +99,43 @@ export function normalizeDetails(raw: unknown): InvoiceDetails | undefined {
   return { title: str(raw.title, 60) || 'Details', fields, ...(setId ? { setId } : {}) };
 }
 
+export function normalizeVehicles(raw: unknown): InvoiceVehicle[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: InvoiceVehicle[] = [];
+  for (const entry of raw.slice(0, LIMITS.maxVehicles)) {
+    const o = isObj(entry) ? entry : {};
+    let id = typeof o.id === 'string' && /^[\w.:-]{1,64}$/.test(o.id) ? o.id : '';
+    if (!id || seen.has(id)) id = createId('veh');
+    seen.add(id);
+    let details: DetailField[] | undefined;
+    if (Array.isArray(o.details)) {
+      const fSeen = new Set<string>();
+      details = [];
+      for (const fe of o.details.slice(0, LIMITS.maxFields)) {
+        const fo = isObj(fe) ? fe : {};
+        const key = typeof fo.key === 'string' && FIELD_KEY.test(fo.key) ? fo.key : '';
+        if (!key || fSeen.has(key)) continue;
+        fSeen.add(key);
+        details.push({ key, label: str(fo.label, 60) || key, type: oneOf(fo.type, FIELD_TYPES, 'text'), value: str(fo.value, 200) });
+      }
+    }
+    out.push({
+      id,
+      year: str(o.year, 10),
+      make: str(o.make, LIMITS.shortField),
+      model: str(o.model, LIMITS.shortField),
+      vin: str(o.vin, 40),
+      licensePlate: str(o.licensePlate, 20),
+      mileage: str(o.mileage, 20),
+      engine: str(o.engine, LIMITS.shortField),
+      serviceAdvisor: str(o.serviceAdvisor, LIMITS.name),
+      ...(details ? { details } : {}),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 /** Copies JSON-safe data only: bounded depth, keys, array length and string length; no prototype-polluting keys. */
 function sanitizeJson(v: unknown, depth: number): unknown {
   if (v === null || typeof v === 'boolean') return v;
@@ -147,6 +184,7 @@ export function normalizeInvoice(raw: unknown, opts: NormalizeOptions = {}): Inv
       status: oneOf(meta.status, INVOICE_STATUSES, 'Draft'),
       docType: oneOf(meta.docType, DOC_TYPES, 'invoice'),
       layout: meta.layout === 2 ? 2 : 1,
+      ...(typeof meta.pagePerVehicle === 'boolean' ? { pagePerVehicle: meta.pagePerVehicle } : {}),
     },
     shop: {
       name: str(shop.name, LIMITS.name), address: str(shop.address, LIMITS.address), phone: str(shop.phone, LIMITS.phone),
@@ -157,14 +195,22 @@ export function normalizeInvoice(raw: unknown, opts: NormalizeOptions = {}): Inv
       year: str(vehicle.year, 10), make: str(vehicle.make, LIMITS.shortField), model: str(vehicle.model, LIMITS.shortField), vin: str(vehicle.vin, 40),
       licensePlate: str(vehicle.licensePlate, 20), mileage: str(vehicle.mileage, 20), engine: str(vehicle.engine, LIMITS.shortField), serviceAdvisor: str(vehicle.serviceAdvisor, LIMITS.name),
     },
-    laborItems: lines<LaborItem>(r.laborItems, (o, id) => ({
-      id, description: str(o.description, LIMITS.description), technician: str(o.technician, LIMITS.name),
-      hours: num(o.hours, LIMITS.maxHours), rate: num(o.rate, LIMITS.maxMoney),
-    }), 'labor'),
-    partItems: lines<PartItem>(r.partItems, (o, id) => ({
-      id, partNumber: str(o.partNumber, LIMITS.shortField), description: str(o.description, LIMITS.description),
-      quantity: num(o.quantity, LIMITS.maxQuantity), unitPrice: num(o.unitPrice, LIMITS.maxMoney),
-    }), 'part'),
+    laborItems: lines<LaborItem>(r.laborItems, (o, id) => {
+      const vid = typeof o.vehicleId === 'string' && /^[\w.:-]{1,64}$/.test(o.vehicleId) ? o.vehicleId : '';
+      return {
+        id, description: str(o.description, LIMITS.description), technician: str(o.technician, LIMITS.name),
+        hours: num(o.hours, LIMITS.maxHours), rate: num(o.rate, LIMITS.maxMoney),
+        ...(vid ? { vehicleId: vid } : {}),
+      };
+    }, 'labor'),
+    partItems: lines<PartItem>(r.partItems, (o, id) => {
+      const vid = typeof o.vehicleId === 'string' && /^[\w.:-]{1,64}$/.test(o.vehicleId) ? o.vehicleId : '';
+      return {
+        id, partNumber: str(o.partNumber, LIMITS.shortField), description: str(o.description, LIMITS.description),
+        quantity: num(o.quantity, LIMITS.maxQuantity), unitPrice: num(o.unitPrice, LIMITS.maxMoney),
+        ...(vid ? { vehicleId: vid } : {}),
+      };
+    }, 'part'),
     settings: {
       taxRate: num(settings.taxRate, 100),
       taxLabor: bool(settings.taxLabor),
@@ -181,6 +227,8 @@ export function normalizeInvoice(raw: unknown, opts: NormalizeOptions = {}): Inv
   if (Array.isArray(r.fees)) out.fees = normalizeFees(r.fees);
   const details = normalizeDetails(r.details);
   if (details) out.details = details;
+  const vehicles = normalizeVehicles(r.vehicles);
+  if (vehicles) out.vehicles = vehicles;
   if (opts.keepGe) {
     const ge = sanitizeGe(r.ge);
     if (ge) out.ge = ge;

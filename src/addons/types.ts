@@ -1,6 +1,7 @@
 import type React from 'react';
 import type { JobView } from '../e2ee/store';
-import type { JobIntake } from '../invoice/intake';
+import type { IntakeVehicle, JobIntake } from '../invoice/intake';
+import type { CustomerJobHistoryItem, CustomerRecord, CustomerSubject, CustomerView, SubjectKind } from '../crm/types';
 import type { OrgView, OrgMemberView, OrgAssignmentView } from '../e2ee/orgs';
 
 export interface AddonPwaConfig {
@@ -139,6 +140,38 @@ export interface EstimateLineInput {
   quantity: number;
   unitPrice: number;
   kind?: 'labor' | 'materials' | 'fee' | 'custom';
+  taxable?: boolean;
+  vehicleId?: string;
+}
+
+export interface JobInvoicePaymentView {
+  id: string;
+  method: string;
+  amount: number;
+  date: string;
+  reference: string;
+  taxPortion: number;
+  incomeEntryId?: string;
+}
+
+export interface JobInvoiceSummary {
+  invoiceId: string | null;
+  docType: 'estimate' | 'invoice' | null;
+  status: string | null;
+  invoiceNumber: string;
+  grandTotal: number;
+  paid: number;
+  balance: number;
+  fullyPaid: boolean;
+  payments: JobInvoicePaymentView[];
+  paymentMethods: Array<{ key: string; label: string; enabled: boolean }>;
+}
+
+export interface RecordJobPaymentInput {
+  method: string;
+  amount?: number;
+  date?: string;
+  reference?: string;
 }
 
 export interface JobTabRegistration {
@@ -169,8 +202,10 @@ export interface GeAddonSdk {
   jobs: {
     list: () => Promise<JobView[]>;
     get: (jobId: string) => Promise<JobView | null>;
-    updateIntake: (jobId: string, patch: { vehicle?: Partial<NonNullable<JobIntake['vehicle']>>; fields?: Record<string, string> }) => Promise<JobView | null>;
+    updateIntake: (jobId: string, patch: { vehicle?: Partial<NonNullable<JobIntake['vehicle']>>; vehicles?: IntakeVehicle[]; fields?: Record<string, string> }) => Promise<JobView | null>;
     appendEstimateItems: (jobId: string, items: EstimateLineInput[]) => Promise<{ invoiceId: string }>;
+    getInvoiceSummary: (jobId: string) => Promise<JobInvoiceSummary>;
+    recordPayment: (jobId: string, input: RecordJobPaymentInput) => Promise<JobInvoiceSummary>;
     setAddonCard: (jobId: string, card: AddonJobCardData | null) => Promise<void>;
   };
   attachments: {
@@ -198,6 +233,16 @@ export interface GeAddonSdk {
     list: () => Promise<OrgView[]>;
     listMembers: (orgId: string) => Promise<OrgMemberView[]>;
     listAssignments: (orgId: string, jobId?: string) => Promise<OrgAssignmentView[]>;
+  };
+  customers: {
+    list: (opts?: { search?: string; includeArchived?: boolean }) => Promise<CustomerView[]>;
+    get: (customerId: string) => Promise<CustomerView | null>;
+    getForJob: (jobId: string) => Promise<{ customer: CustomerView; subjects: CustomerSubject[]; linkedSubjectIds: string[] } | null>;
+    upsert: (input: Partial<CustomerRecord> & { id?: string }) => Promise<CustomerView>;
+    listSubjects: (customerId: string, opts?: { kind?: SubjectKind; includeArchived?: boolean }) => Promise<CustomerSubject[]>;
+    upsertSubject: (customerId: string, input: Partial<CustomerSubject> & { id?: string }) => Promise<CustomerSubject>;
+    linkJob: (jobId: string, customerId: string | null, subjectIds?: string[]) => Promise<void>;
+    listJobHistory: (customerId: string, opts?: { subjectId?: string }) => Promise<CustomerJobHistoryItem[]>;
   };
   ai: {
     getSettings: () => Promise<{ configured?: boolean; api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;

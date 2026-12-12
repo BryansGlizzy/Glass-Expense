@@ -3,13 +3,26 @@ import * as C from '../e2ee/crypto';
 import { api, getSession, requireJobKey, invalidate } from '../e2ee/session';
 import { listJobs, getJob, writeJob, getBlob, uuid, deterministicUuid, type JobBlob, type JobView } from '../e2ee/store';
 import { listOrgs, listOrgMembers, listOrgAssignments, getOrgKey } from '../e2ee/orgs';
+import {
+  getCustomer as e2eeGetCustomer, getJobCustomer as e2eeGetJobCustomer,
+  linkJobToCustomer as e2eeLinkJobToCustomer, listCustomerJobHistory as e2eeListCustomerJobHistory,
+  listCustomers as e2eeListCustomers, listCustomerSubjects as e2eeListCustomerSubjects,
+  upsertCustomer as e2eeUpsertCustomer, upsertCustomerSubject as e2eeUpsertCustomerSubject,
+} from '../e2ee/customers';
 import { loadInvoicingSettings } from '../e2ee/handlers/invoicing';
-import { invoicesApi } from '../invoice/client';
+import { addIncomeEntry, invoicesApi } from '../invoice/client';
 import { buildNewInvoice, refreshFromJob } from '../invoice/prefill';
-import { displayPhone, resolveJobIntake, type JobIntake } from '../invoice/intake';
+import { displayPhone, resolveJobIntake, type IntakeVehicle, type JobIntake } from '../invoice/intake';
+import { createId, todayIso } from '../invoice/model';
+import { formatCurrency, roundCurrency } from '../invoice/format';
+import { calculateTotals } from '../invoice/totals';
+import { recordPayment as applyInvoicePayment, summarizePayments } from '../invoice/salestax';
+import { geOf, withGe } from '../invoice/ge';
+import { PAYMENT_METHOD_KEYS, type InvoicingSettings } from '../invoice/settings';
+import type { FeeLine, Invoice } from '../invoice/types';
 import type {
   AddonJobCardData, AddonProxyEnv, AppRecordScope, AppRecordView, EstimateLineInput, GeAddonSdk,
-  JobAttachmentMeta, JobAttachmentView, TaxContribution,
+  JobAttachmentMeta, JobAttachmentView, JobInvoiceSummary, RecordJobPaymentInput, TaxContribution,
 } from './types';
 
 // Expose GE's React runtime for legacy sandbox=1 addons.
@@ -79,6 +92,96 @@ export function assertAddonPermission(
   }
 }
 
+/**
+ * Pure helper (exported for unit tests) that routes addon estimate items into the right invoice buckets:
+ *  - `kind === 'labor'` -> `laborItems`
+ *  - `kind === 'fee'` -> `fees` (Fees, Tax & Totals dynamic fee lines; migrates legacy fixed fees if needed)
+ *  - `materials` / `custom` / default -> `partItems`
+ */
+export function applyEstimateItemsToInvoice(
+  baseInv: Invoice,
+  items: readonly EstimateLineInput[],
+  technician: string,
+): Invoice {
+  const addedLabor = items
+    .filter(it => it.kind === 'labor')
+    .map(it => ({
+      id: uuid(),
+      description: String(it.description || '').slice(0, 300),
+      technician,
+      hours: Number(it.quantity) || 1,
+      rate: roundCurrency(Number(it.unitPrice) || 0),
+      ...(it.vehicleId ? { vehicleId: String(it.vehicleId).slice(0, 64) } : {}),
+    }));
+
+  const addedParts = items
+    .filter(it => it.kind !== 'labor' && it.kind !== 'fee')
+    .map(it => ({
+      id: uuid(),
+      partNumber: '',
+      description: String(it.description || '').slice(0, 300),
+      quantity: Number(it.quantity) || 1,
+      unitPrice: roundCurrency(Number(it.unitPrice) || 0),
+      ...(it.vehicleId ? { vehicleId: String(it.vehicleId).slice(0, 64) } : {}),
+    }));
+
+  const feeInputs = items.filter(it => it.kind === 'fee');
+  let nextFees: FeeLine[] | undefined = Array.isArray(baseInv.fees) ? [...baseInv.fees] : undefined;
+  let nextSettings = baseInv.settings;
+
+  if (feeInputs.length > 0) {
+    // If this is an older legacy fixed-fee invoice, migrate any non-zero fixed fees into dynamic `fees`
+    // so the appended fee appears cleanly under "Fees, Tax & Totals" without losing existing fees.
+    if (!nextFees) {
+      nextFees = [];
+      const st = baseInv.settings;
+      if (st.shopSuppliesRate > 0) {
+        nextFees.push({ id: createId('fee'), label: 'Shop Supplies Fee', kind: 'percentOfLabor', value: st.shopSuppliesRate, cap: st.shopSuppliesCap || 0, taxable: false });
+      }
+      if (st.hazardousWasteFee > 0) {
+        nextFees.push({ id: createId('fee'), label: 'Hazardous Waste Fee', kind: 'flat', value: st.hazardousWasteFee, cap: 0, taxable: false });
+      }
+      if (st.travelFee > 0) {
+        nextFees.push({ id: createId('fee'), label: 'Travel Fee', kind: 'flat', value: st.travelFee, cap: 0, taxable: false });
+      }
+      if (st.miscFee > 0) {
+        nextFees.push({ id: createId('fee'), label: 'Misc. Fee', kind: 'flat', value: st.miscFee, cap: 0, taxable: false });
+      }
+      nextSettings = { ...st, shopSuppliesRate: 0, shopSuppliesCap: 0, hazardousWasteFee: 0, travelFee: 0, miscFee: 0 };
+    }
+
+    for (const it of feeInputs) {
+      const label = String(it.description || 'Fee').trim().slice(0, 60) || 'Fee';
+      const amount = roundCurrency((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0));
+      const taxable = Boolean(it.taxable);
+      const existingIdx = nextFees.findIndex(f => f.label.trim().toLowerCase() === label.toLowerCase());
+      if (existingIdx >= 0) {
+        // If an auto-added fee with the same label exists at $0, populate it; otherwise avoid duplicating an identical fee.
+        if (nextFees[existingIdx].value === 0 && amount > 0) {
+          nextFees[existingIdx] = { ...nextFees[existingIdx], kind: 'flat', value: amount, taxable };
+        }
+      } else {
+        nextFees.push({
+          id: createId('fee'),
+          label,
+          kind: 'flat',
+          value: amount,
+          cap: 0,
+          taxable,
+        });
+      }
+    }
+  }
+
+  return {
+    ...baseInv,
+    settings: nextSettings,
+    laborItems: [...(baseInv.laborItems || []), ...addedLabor],
+    partItems: [...(baseInv.partItems || []), ...addedParts],
+    ...(nextFees !== undefined ? { fees: nextFees } : {}),
+  };
+}
+
 async function blobToResizedJpegBase64(file: File | Blob, maxDim = 1400): Promise<{ base64: string; mimeType: string }> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -106,6 +209,48 @@ async function blobToResizedJpegBase64(file: File | Blob, maxDim = 1400): Promis
   } finally {
     URL.revokeObjectURL(imgUrl);
   }
+}
+
+function buildJobInvoiceSummary(
+  rec: { id: string; invoice: Invoice } | null | undefined,
+  settings: InvoicingSettings,
+): JobInvoiceSummary {
+  const paymentMethods = PAYMENT_METHOD_KEYS.map(key => ({
+    key,
+    label: settings.payments[key]?.label || key,
+    enabled: Boolean(settings.payments[key]?.enabled),
+  }));
+  if (!rec) {
+    return {
+      invoiceId: null,
+      docType: null,
+      status: null,
+      invoiceNumber: '',
+      grandTotal: 0,
+      paid: 0,
+      balance: 0,
+      fullyPaid: false,
+      payments: [],
+      paymentMethods,
+    };
+  }
+  const inv = rec.invoice;
+  const totals = calculateTotals(inv);
+  const sum = summarizePayments(inv, totals);
+  const payments = geOf(inv).payments;
+  const isPaid = inv.meta.status === 'Paid' || sum.fullyPaid;
+  return {
+    invoiceId: rec.id,
+    docType: inv.meta.docType,
+    status: inv.meta.status,
+    invoiceNumber: inv.meta.invoiceNumber || '',
+    grandTotal: totals.grandTotal,
+    paid: sum.paid,
+    balance: sum.balance,
+    fullyPaid: isPaid,
+    payments,
+    paymentMethods,
+  };
 }
 
 export interface CreateAddonSdkOptions {
@@ -142,11 +287,53 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         const job = await getJob(jobId);
         if (!job || job.locked) throw new Error('Job not found or locked');
         const existingIntake: JobIntake = resolveJobIntake(job);
+        let nextVehicles: IntakeVehicle[] | undefined = existingIntake.vehicles;
+        let nextVehicle = { ...(existingIntake.vehicle ?? {}), ...(patch.vehicle ?? {}) };
+        let nextFields = { ...(existingIntake.fields ?? {}), ...(patch.fields ?? {}) };
+
+        if (Array.isArray(patch.vehicles)) {
+          const cleanVehicles: IntakeVehicle[] = patch.vehicles.slice(0, 20).map((v, idx) => {
+            const id = typeof v?.id === 'string' && /^[\w.:-]{1,64}$/.test(v.id) ? v.id : `veh-${idx + 1}`;
+            const yearNum = v?.year !== undefined && v?.year !== '' && Number.isInteger(Number(v.year)) ? Number(v.year) : undefined;
+            const yearStr = v?.year !== undefined && v?.year !== null ? String(v.year).trim().slice(0, 10) : '';
+            return {
+              id,
+              ...(yearNum ? { year: yearNum } : yearStr ? { year: yearStr } : {}),
+              ...(v?.make ? { make: String(v.make).trim().slice(0, 60) } : {}),
+              ...(v?.model ? { model: String(v.model).trim().slice(0, 80) } : {}),
+              ...(v?.engine ? { engine: String(v.engine).trim().slice(0, 100) } : {}),
+              ...(v?.vin ? { vin: String(v.vin).trim().toUpperCase().slice(0, 17) } : {}),
+              ...(v?.licensePlate ? { licensePlate: String(v.licensePlate).trim().toUpperCase().slice(0, 20) } : {}),
+              ...(v?.mileage ? { mileage: String(v.mileage).replace(/[^0-9]/g, '').slice(0, 20) } : {}),
+              ...(v?.notes ? { notes: String(v.notes).trim().slice(0, 500) } : {}),
+            };
+          });
+          nextVehicles = cleanVehicles.length ? cleanVehicles : undefined;
+          // Always mirror primary vehicle (vehicles[0]) into legacy `vehicle` & `fields` for full backward compatibility.
+          const primary = cleanVehicles[0];
+          if (primary) {
+            const yNum = primary.year !== undefined && Number.isInteger(Number(primary.year)) ? Number(primary.year) : undefined;
+            nextVehicle = {
+              ...(yNum ? { year: yNum } : {}),
+              make: primary.make || '',
+              model: primary.model || '',
+              engine: primary.engine || '',
+              vin: primary.vin || '',
+            };
+            nextFields = {
+              ...nextFields,
+              license_plate: primary.licensePlate || '',
+              mileage: primary.mileage || '',
+            };
+          }
+        }
+
         const nextIntake: JobIntake = {
           ...existingIntake,
           v: 1,
-          vehicle: { ...(existingIntake.vehicle ?? {}), ...(patch.vehicle ?? {}) },
-          fields: { ...(existingIntake.fields ?? {}), ...(patch.fields ?? {}) },
+          vehicle: nextVehicle,
+          ...(nextVehicles ? { vehicles: nextVehicles } : {}),
+          fields: nextFields,
         };
         const nextBlob: JobBlob = {
           ...jobBlobOf(job),
@@ -168,24 +355,6 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         const [all, job, settings] = await Promise.all([invoicesApi.list(), getJob(jobId), loadInvoicingSettings()]);
         const intake = job ? resolveJobIntake(job) : null;
         const draft = all.find(r => r.job_id === jobId && r.invoice.meta?.docType === 'estimate');
-        const addedLabor = items
-          .filter(it => it.kind === 'labor')
-          .map(it => ({
-            id: uuid(),
-            description: it.description.slice(0, 300),
-            technician: session.username,
-            hours: Number(it.quantity) || 1,
-            rate: Math.round((Number(it.unitPrice) || 0) * 100) / 100,
-          }));
-        const addedParts = items
-          .filter(it => it.kind !== 'labor')
-          .map(it => ({
-            id: uuid(),
-            partNumber: '',
-            description: it.description.slice(0, 300),
-            quantity: Number(it.quantity) || 1,
-            unitPrice: Math.round((Number(it.unitPrice) || 0) * 100) / 100,
-          }));
 
         if (draft) {
           let baseInv = draft.invoice;
@@ -193,24 +362,74 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
             const fresh = buildNewInvoice({ job, intake, settings, docType: 'estimate' }).invoice;
             baseInv = refreshFromJob(baseInv, fresh).invoice;
           }
-          const updated = {
-            ...baseInv,
-            laborItems: [...(baseInv.laborItems || []), ...addedLabor],
-            partItems: [...(baseInv.partItems || []), ...addedParts],
-          };
+          const updated = applyEstimateItemsToInvoice(baseInv, items, session.username);
           await invoicesApi.update(draft.id, updated, draft.rev);
           return { invoiceId: draft.id };
         }
 
         const built = buildNewInvoice({ job, intake, settings, docType: 'estimate' }).invoice;
-        const inv = {
-          ...built,
-          laborItems: [...built.laborItems, ...addedLabor],
-          partItems: [...built.partItems, ...addedParts],
-        };
+        const inv = applyEstimateItemsToInvoice(built, items, session.username);
         const estId = await deterministicUuid(`estimate|${jobId}`);
         const created = await invoicesApi.create(jobId, inv, estId);
         return { invoiceId: created.id };
+      },
+
+      async getInvoiceSummary(jobId: string): Promise<JobInvoiceSummary> {
+        need(['invoices:draft', 'invoices:payment', 'jobs:read']);
+        const [all, settings] = await Promise.all([invoicesApi.list(), loadInvoicingSettings()]);
+        const forJob = all.filter(r => r.job_id === jobId);
+        const rec = forJob.find(r => r.invoice.meta?.docType === 'invoice') || forJob[0] || null;
+        return buildJobInvoiceSummary(rec, settings);
+      },
+
+      async recordPayment(jobId: string, input: RecordJobPaymentInput): Promise<JobInvoiceSummary> {
+        need(['invoices:payment', 'invoices:draft']);
+        need('expenses:write');
+        const method = String(input?.method || '').trim().slice(0, 20);
+        if (!method) throw new Error('Select a payment method.');
+        const date = input?.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : todayIso();
+        const reference = String(input?.reference || '').trim().slice(0, 200);
+
+        const [all, job, settings] = await Promise.all([invoicesApi.list(), getJob(jobId), loadInvoicingSettings()]);
+        const forJob = all.filter(r => r.job_id === jobId);
+        let rec = forJob.find(r => r.invoice.meta?.docType === 'invoice') || forJob[0] || null;
+
+        // If no invoice/estimate exists yet for this job, create an Estimate draft (never auto-finalizes).
+        if (!rec) {
+          const intake = job ? resolveJobIntake(job) : null;
+          const built = buildNewInvoice({ job, intake, settings, docType: 'estimate' }).invoice;
+          const estId = await deterministicUuid(`estimate|${jobId}`);
+          rec = await invoicesApi.create(jobId, built, estId);
+        }
+
+        const totals = calculateTotals(rec.invoice);
+        const before = summarizePayments(rec.invoice, totals);
+        const amount = input?.amount !== undefined && Number(input.amount) > 0
+          ? roundCurrency(Number(input.amount))
+          : before.balance;
+        if (!(amount > 0)) {
+          throw new Error(before.fullyPaid ? 'This document is already paid in full.' : 'Enter a payment amount greater than zero.');
+        }
+
+        // Record payment directly on the invoice OR estimate without finalizing the estimate.
+        const applied = applyInvoicePayment(
+          rec.invoice,
+          { id: uuid(), method, amount, date, reference },
+          { mode: settings.tax.incomeMode, allowEstimate: true },
+        );
+        const saved = await invoicesApi.update(rec.id, applied.invoice, rec.rev);
+
+        // Deterministic income entry ID ensures retries/sync never double-post.
+        const entryId = await deterministicUuid(`invoice-payment|${saved.id}|${applied.payment.id}`);
+        const docWord = saved.invoice.meta.docType === 'invoice' ? 'Invoice' : 'Estimate';
+        const desc = `${docWord} ${saved.invoice.meta.invoiceNumber || ''} payment (${method})${applied.payment.taxPortion > 0 ? ` — excludes ${formatCurrency(applied.payment.taxPortion)} sales tax` : ''}`.replace(/\s+/g, ' ').trim();
+        await addIncomeEntry(jobId, entryId, applied.income, desc, date);
+
+        const withEntry = withGe(saved.invoice, {
+          payments: geOf(saved.invoice).payments.map(x => (x.id === applied.payment.id ? { ...x, incomeEntryId: entryId } : x)),
+        });
+        const finalRec = await invoicesApi.update(saved.id, withEntry, saved.rev);
+        return buildJobInvoiceSummary(finalRec, settings);
       },
 
       async setAddonCard(jobId: string, card: AddonJobCardData | null) {
@@ -406,6 +625,17 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
       list: () => { need(['orgs:read', 'jobs:read']); return listOrgs(); },
       listMembers: (orgId: string) => { need(['orgs:read', 'jobs:read']); return listOrgMembers(orgId); },
       listAssignments: (orgId: string, jobId?: string) => { need(['orgs:read', 'jobs:read']); return listOrgAssignments(orgId, jobId); },
+    },
+
+    customers: {
+      list: (optsArg) => { need('customers:read'); return e2eeListCustomers(optsArg); },
+      get: (customerId) => { need(['customers:read', 'jobs:read']); return e2eeGetCustomer(customerId); },
+      getForJob: (jobId) => { need(['customers:read', 'jobs:read']); return e2eeGetJobCustomer(jobId); },
+      upsert: (input) => { need('customers:write'); return e2eeUpsertCustomer(input); },
+      listSubjects: (customerId, optsArg) => { need(['customers:read', 'jobs:read']); return e2eeListCustomerSubjects(customerId, optsArg); },
+      upsertSubject: (customerId, input) => { need(['customers:write', 'jobs:write_intake']); return e2eeUpsertCustomerSubject(customerId, input); },
+      linkJob: (jobId, customerId, subjectIds) => { need(['customers:write', 'jobs:write_intake']); return e2eeLinkJobToCustomer(jobId, customerId, subjectIds); },
+      listJobHistory: (customerId, optsArg) => { need(['customers:read', 'jobs:read']); return e2eeListCustomerJobHistory(customerId, optsArg); },
     },
 
     ai: {

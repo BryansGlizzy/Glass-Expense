@@ -1,7 +1,7 @@
 import { addPartItem, createEmptyInvoice, createId, todayIso } from './model';
-import { displayPhone, type IntakeWarning, type JobIntake } from './intake';
-import { DEFAULT_DETAILS_TITLE, detailSetFor, effectiveRates, quoteVariable, type InvoicingSettings } from './settings';
-import type { DetailField, DocType, FeeLine, Invoice } from './types';
+import { displayPhone, vehiclesOfIntake, type IntakeVehicle, type IntakeWarning, type JobIntake } from './intake';
+import { DEFAULT_DETAILS_TITLE, detailSetFor, effectiveRates, quoteVariable, type DetailSet, type InvoicingSettings } from './settings';
+import type { DetailField, DocType, FeeLine, Invoice, InvoiceVehicle } from './types';
 
 /**
  * Builds a new document from a job, its intake and the user's settings (docs/DOCUMENTATION.md §13.7). Pure.
@@ -52,6 +52,32 @@ export function fieldValue(intake: JobIntake | null, def: { key: string; label: 
   if (fromVehicle) return { value: fromVehicle, source: 'intake' };
   if (intake) for (const [k, v] of Object.entries(intake.extra)) if (v && (k.toLowerCase() === def.label.toLowerCase() || k.toLowerCase() === def.key)) return { value: v, source: 'intake' };
   return { value: def.default, source: def.default ? 'settings' : 'default' };
+}
+
+function intakeVehicleToInvoiceVehicle(v: IntakeVehicle, detailSet: DetailSet | null): InvoiceVehicle {
+  const year = v.year !== undefined && v.year !== null ? String(v.year) : '';
+  const make = v.make || '';
+  const model = v.model || '';
+  const vin = v.vin || '';
+  const licensePlate = v.licensePlate || '';
+  const mileage = v.mileage || '';
+  const engine = v.engine || '';
+  const byKey: Record<string, string> = { year, make, model, vin, license_plate: licensePlate, mileage, engine };
+  const details: DetailField[] | undefined = detailSet && detailSet.fields.length > 0
+    ? detailSet.fields.map(def => ({ key: def.key, label: def.label, type: def.type, value: byKey[def.key] || def.default || '' }))
+    : undefined;
+  return {
+    id: v.id || createId('veh'),
+    year,
+    make,
+    model,
+    vin,
+    licensePlate,
+    mileage,
+    engine,
+    serviceAdvisor: '',
+    ...(details ? { details } : {}),
+  };
 }
 
 export function buildNewInvoice(opts: {
@@ -115,6 +141,12 @@ export function buildNewInvoice(opts: {
   invoice.fees = fees;                                    // dynamic fees mode
   invoice.details = { title: detailSet?.title ?? DEFAULT_DETAILS_TITLE, fields, ...(detailSet ? { setId: detailSet.id } : {}) };
 
+  const intakeVehicles = vehiclesOfIntake(intake);
+  if (intakeVehicles.length > 1) {
+    invoice.vehicles = intakeVehicles.map(v => intakeVehicleToInvoiceVehicle(v, detailSet));
+    invoice.meta.pagePerVehicle = true;
+  }
+
   // What was filled, so a later refresh only touches fields the user has not changed since.
   invoice.ge = { prefill: { at: now.toISOString(), hourlyRate: Number(hourly) || 0, rateSource: prov['rates.hourly'], snapshot: prefillSnapshot(invoice), jobId: job?.id ?? null } };
   return { invoice, provenance: prov, warnings: intake?.warnings ?? [] };
@@ -147,6 +179,24 @@ export function refreshFromJob(current: Invoice, fresh: Invoice): { invoice: Inv
     const mine = getPath(current, p), was = snap[p], now = getPath(fresh, p);
     const isUneditedBlank = was === undefined && (mine === '' || mine === 0 || mine === undefined);
     if ((mine === was || isUneditedBlank) && mine !== now) { out = setPath(out, p, now); changed.push(p); }
+  }
+  // Merge any additional vehicles added on the job without overwriting existing edited vehicles.
+  if (Array.isArray(fresh.vehicles) && fresh.vehicles.length > 1) {
+    const existing = Array.isArray(out.vehicles) ? out.vehicles : [];
+    const byId = new Map(existing.map(v => [v.id, v]));
+    let vehChanged = false;
+    const merged: InvoiceVehicle[] = fresh.vehicles.map(fv => {
+      const cur = byId.get(fv.id);
+      if (!cur) { vehChanged = true; return fv; }
+      return cur;
+    });
+    for (const cur of existing) {
+      if (!fresh.vehicles.some(fv => fv.id === cur.id)) merged.push(cur);
+    }
+    if (vehChanged || existing.length === 0) {
+      out = { ...out, vehicles: merged, meta: { ...out.meta, pagePerVehicle: out.meta.pagePerVehicle ?? true } };
+      changed.push('vehicles');
+    }
   }
   // Only refreshed fields get a new baseline; a field the user edited keeps its old one, so it is still recognised as edited next time.
   if (changed.length) out = { ...out, ge: { ...(out.ge || {}), prefill: { ...((out.ge?.prefill as object) || {}), snapshot: { ...snap, ...Object.fromEntries(changed.map(p => [p, getPath(out, p)])) } } } };

@@ -1,6 +1,7 @@
 import type { DeepPartial, SheetLabels } from './labels';
 import { isLogoDataUrl } from './logo';
 import { FEE_KINDS, FIELD_TYPES, type FeeKind, type FieldType } from './types';
+import { SUBJECT_KINDS, type SubjectKind } from '../crm/types';
 
 /**
  * The user's invoicing settings (docs/DOCUMENTATION.md §13.5): shop profile, hourly rate, **user-defined fees**, **user-defined detail
@@ -28,7 +29,19 @@ export interface FieldDef { key: string; label: string; type: FieldType; default
  * dash, e.g. `AUTO` for AUTO-A00001, or a job's invoice tag) that use this set automatically. A set with no codes is the fallback for jobs
  * that match no other set.
  */
-export interface DetailSet { id: string; name: string; title: string; match: string; fields: FieldDef[] }
+export interface DetailSet {
+  id: string;
+  name: string;
+  title: string;
+  match: string;
+  fields: FieldDef[];
+  /** Links this preset to Customer Subjects (Vehicles, Properties, Workplaces, etc.). */
+  subjectKind?: SubjectKind;
+  /** When true, published on /api/portal/v1/config so booking websites & mobile apps auto-render these fields. */
+  portalVisible?: boolean;
+  /** Optional template for auto-naming saved subjects (e.g. "{year} {make} {model}"). */
+  labelTemplate?: string;
+}
 
 export interface InvoicingSettings {
   schema: 2;
@@ -183,7 +196,19 @@ function normalizeDetailSets(raw: unknown, legacy: Record<string, unknown>): Det
     if (!id || seen.has(id)) id = newSetId();
     seen.add(id);
     const title = str(o.title, 60).trim() || DEFAULT_DETAILS_TITLE;
-    return { id, name: str(o.name, 60).trim() || title || `Set ${n + 1}`, title, match: matchCodes(typeof o.match === 'string' ? o.match : '').join(', '), fields: normalizeFields(o.fields) };
+    const subjectKind = (SUBJECT_KINDS as readonly string[]).includes(String(o.subjectKind)) ? (o.subjectKind as SubjectKind) : undefined;
+    const portalVisible = typeof o.portalVisible === 'boolean' ? o.portalVisible : undefined;
+    const labelTemplate = typeof o.labelTemplate === 'string' && o.labelTemplate.trim() ? str(o.labelTemplate, 120).trim() : undefined;
+    return {
+      id,
+      name: str(o.name, 60).trim() || title || `Set ${n + 1}`,
+      title,
+      match: matchCodes(typeof o.match === 'string' ? o.match : '').join(', '),
+      fields: normalizeFields(o.fields),
+      ...(subjectKind ? { subjectKind } : {}),
+      ...(portalVisible !== undefined ? { portalVisible } : {}),
+      ...(labelTemplate ? { labelTemplate } : {}),
+    };
   });
 }
 

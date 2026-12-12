@@ -335,10 +335,14 @@ Send **only the part before the dot** in `x-api-key`, exactly like the calendar 
 
 | Method & path | Needs | Description |
 |---|---|---|
-| `GET /api/agent/v1/me` | any agent key | `{access, all_jobs, job_count, user, invoices?}` (`invoices` appears when the key has an invoice permission) |
+| `GET /api/agent/v1/me` | any agent key | `{access, all_jobs, job_count, user, invoices?, customers?, portal_level?, portal_capabilities?, auto_save_customers?}` |
 | `GET /api/agent/v1/jobs?include_archived=true` | read | Jobs covered by the key, decrypted, with `total_income`, `total_expenses`, `net`, `entry_count` |
 | `GET /api/agent/v1/jobs/:id` | read | One job. Fields: `id, title, description, mode, client_name, client_address, client_email, client_phone, job_rate, invoice_notes, invoice_tag, invoice_number, intake, start_date, end_date, is_archived, role, owner, created_at, updated_at, total_income, total_expenses, net, entry_count`. `intake` is the parsed, normalized form of what a website sent (or `null`), including the `quote` |
-| `POST /api/agent/v1/jobs` | write | Create a job. Body: `title` (required), `description`, `mode` (`expense`\|`budget`), `client_name`, `client_address`, `client_email`, `job_rate`, `invoice_notes`, `invoice_tag`, `start_date`, `end_date` (YYYY-MM-DD), plus the **structured intake** below. Returns `201` with the job, or `200` + `duplicate: true` for a repeated `external_ref` |
+| `POST /api/agent/v1/jobs` | write | Create a job. Body: `title` (required), `description`, `mode` (`expense`\|`budget`), `client_name`, `client_address`, `client_email`, `job_rate`, `invoice_notes`, `invoice_tag`, `start_date`, `end_date` (YYYY-MM-DD), structured intake below, plus optional **Customer CRM** fields (`save_customer` opt-in boolean default `false`, `customer_id`, `subject_ids[]`, `subject_kind`, `schema_key`). Returns `201` with the job, or `200` + `duplicate: true` for a repeated `external_ref` |
+| `GET /api/agent/v1/customers?q=` | `customers: read` | Search/list recurring customers and their saved Subjects (Vehicles, Properties, Workplaces, Equipment, etc.) |
+| `GET /api/agent/v1/customers/:id` | `customers: read` | One customer with `subjects[]` |
+| `POST /api/agent/v1/customers` | `customers: write` | Create or update a recurring Customer (deduplicates by email/phone blind index) |
+| `POST /api/agent/v1/customers/:id/subjects` | `customers: write` | Create or update a Customer's saved Subject (`kind`, `schemaKey`, `label`, `fields`, `notes`) |
 | `GET /api/agent/v1/jobs/:id/expenses?from=&to=&type=&limit=&offset=` | read | `{total, limit, offset, items:[{id, amount, description, entry_type, date, added_by, created_at, has_receipt}]}` (limit max 1000) |
 | `POST /api/agent/v1/jobs/:id/description` | write | Append text to a job's description. Body `{append: "…"}` (required, non-empty, max 100 000 characters in total). The text is added after the existing description, separated by a blank line; nothing already there is changed or removed. Only for jobs owned by the key's account. Retrying the same text is safe: if it is already present the response is `200` with `duplicate: true`. Returns the job (`201`, or `200` for a duplicate) |
 | `POST /api/agent/v1/jobs/:id/expenses` | write | Add one entry `{amount, description?, entry_type?: "expense"\|"income", date?, id?}` or `{items:[...]}` (max 100). `amount` must be positive; `date` defaults to today; `id` (UUID) makes retries idempotent (`200` + `duplicate: true`) |
@@ -403,6 +407,14 @@ Every invoice an agent writes passes through the same normalizer as imported fil
 ### 3A.5 AI research for posted jobs (opt-in per key)
 
 When a key is created with **Run AI research on jobs this key posts**, the endpoint from *Settings → AI → Research* (URL, model, optional key, timeout, prompt, heading and an optional notes sink) is sealed into that key's bundle, exactly like job keys, and deleted with the key. After such a key creates a job, a worker **inside the server** (no HTTP call to itself) sends the research prompt to that endpoint and appends the answer through the same permission-checked, append-only code as `POST …/description`. It skips jobs that already contain a `### 🤖 AI` section (also re-checked at write time, so it cannot double-post if another producer finishes first), runs at most two at once per user, and never applies the output to rates, fees or invoices. Only the vehicle, services and symptoms are sent: no customer name, phone, e-mail or street address.
+
+### 3A.6 Recurring Customers & Customer Portal API (`/api/portal/v1/*`)
+
+GlassExpense also serves a standardized, end-to-end encrypted **Customer Portal API** under `/api/portal/v1/*` for websites and mobile apps that want returning customers to create accounts, log in (Email+Password or 6-digit Email OTP), manage saved trade variables (Vehicles, Properties, Workplaces, Equipment), book in 1 tap, and (at **Level 2**) view live job status and download finalized Invoice/Receipt PDFs.
+
+- **Opt-in default on guest bookings**: `POST /api/agent/v1/jobs` does **not** create a new Customer unless `save_customer: true` is sent (or the API key has `auto_save_customers: true`). If an unauthenticated guest matches an existing Customer by blind-index email/phone hash, the job is silently linked on the backend without returning any saved customer data.
+- **Composable Portal Tiers**: Configure `portal_level` (`none` | `level1` | `level2` | `custom`) and `portal_capabilities[]` when creating a key in **Settings → API Keys**.
+- See the complete copy-paste developer guide in [`docs/PORTAL_GUIDE.md`](./PORTAL_GUIDE.md).
 
 ---
 

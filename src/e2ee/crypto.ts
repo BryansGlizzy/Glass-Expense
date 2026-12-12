@@ -118,6 +118,9 @@ export const aad = {
   attachmentMime: (jobId: string, id: string) => `attachment-mime|${jobId}|${id}`,
   appRecord: (appId: string, scopeType: string, scopeId: string, id: string) => `app-record|${appId}|${scopeType}|${scopeId}|${id}`,
   agentInbox: (jobId: string) => `agent-inbox|${jobId}`,
+  customer: (ownerId: string, customerId: string) => `customer|${ownerId}|${customerId}`,
+  subject: (customerId: string, subjectId: string) => `subject|${customerId}|${subjectId}`,
+  jobCustomer: (jobId: string, customerId: string) => `job-customer|${jobId}|${customerId}`,
 };
 
 // ── Accounts: password → (authKey, wrapKey) ──────────────────────────────────
@@ -248,6 +251,33 @@ export async function wrapOrgKeyForMember(senderPrivatePkcs8: Uint8Array, recipi
 }
 export async function unwrapOrgKeyFromMember(myPrivatePkcs8: Uint8Array, senderPublicSpki: string, orgId: string, wrapped: string): Promise<Uint8Array<ArrayBuffer>> {
   return open(await orgShareKey(myPrivatePkcs8, senderPublicSpki, orgId), fromB64(wrapped), aad.orgShare(orgId));
+}
+
+// ── CRM / Customer E2EE keys (deterministically derived from masterKey via HKDF) ─
+export async function deriveCrmKeys(masterKey: Uint8Array): Promise<{ crmKey: Uint8Array<ArrayBuffer>; crmIndexKey: Uint8Array<ArrayBuffer> }> {
+  const [crmKey, crmIndexKey] = await Promise.all([
+    hkdf(masterKey, 'glassexpense/crm-data/v2'),
+    hkdf(masterKey, 'glassexpense/crm-index/v2'),
+  ]);
+  return { crmKey, crmIndexKey };
+}
+
+export async function deriveCustomerKey(crmKey: Uint8Array, customerId: string): Promise<Uint8Array<ArrayBuffer>> {
+  return hkdf(crmKey, `glassexpense/customer/v2|${customerId}`);
+}
+
+export async function blindIndexHash(crmIndexKey: Uint8Array, normalizedValue: string): Promise<string> {
+  const key = await subtle().importKey('raw', bs(crmIndexKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await subtle().sign('HMAC', key, bs(te.encode(normalizedValue.trim().toLowerCase()))));
+  return toHex(sig);
+}
+
+export async function wrapCustomerKeyForJob(jobKey: Uint8Array, jobId: string, customerId: string, customerKey: Uint8Array): Promise<string> {
+  return toB64(await seal(await cachedAesKey(jobKey), customerKey, aad.jobCustomer(jobId, customerId)));
+}
+
+export async function unwrapCustomerKeyFromJob(jobKey: Uint8Array, jobId: string, customerId: string, wrapped: string): Promise<Uint8Array<ArrayBuffer>> {
+  return open(await cachedAesKey(jobKey), fromB64(wrapped), aad.jobCustomer(jobId, customerId));
 }
 
 /** Human-comparable fingerprint of a public key, shown when approving an invitee (guards against key substitution). */

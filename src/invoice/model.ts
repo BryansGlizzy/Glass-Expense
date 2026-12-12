@@ -1,4 +1,4 @@
-import type { GeBlock, Invoice, InvoiceMeta, InvoiceNotes, InvoiceSettings, LaborItem, Party, PartItem, ShopInfo, Vehicle } from './types';
+import type { GeBlock, Invoice, InvoiceMeta, InvoiceNotes, InvoiceSettings, InvoiceVehicle, LaborItem, Party, PartItem, ShopInfo, Vehicle } from './types';
 
 /**
  * Immutable invoice model functions.
@@ -27,6 +27,7 @@ export interface InvoiceOverrides {
   shop?: Partial<ShopInfo>;
   customer?: Partial<Party>;
   vehicle?: Partial<Vehicle>;
+  vehicles?: InvoiceVehicle[];
   laborItems?: LaborItem[];
   partItems?: PartItem[];
   settings?: Partial<InvoiceSettings>;
@@ -57,6 +58,9 @@ export function createEmptyInvoice(overrides: InvoiceOverrides | null = {}, now:
     shop: { ...base.shop, ...(source.shop || {}) },
     customer: { ...base.customer, ...(source.customer || {}) },
     vehicle: { ...base.vehicle, ...(source.vehicle || {}) },
+    ...(Array.isArray(source.vehicles) && source.vehicles.length > 0
+      ? { vehicles: source.vehicles.map(v => ({ ...v, ...(v.details ? { details: v.details.map(f => ({ ...f })) } : {}) })) }
+      : {}),
     laborItems: cloneItems(source.laborItems),
     partItems: cloneItems(source.partItems),
     settings: { ...base.settings, ...(source.settings || {}) },

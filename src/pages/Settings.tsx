@@ -11,6 +11,7 @@ import OrganizationSettings from '../components/settings/OrganizationSettings';
 import AddonsSettings from '../components/settings/AddonsSettings';
 import ServerUpdateCard from '../components/ServerUpdateCard';
 import { Link, useSearchParams, useLocation } from 'react-router';
+import { PORTAL_CAPABILITIES, PORTAL_LEVEL_PRESETS, type PortalCapability, type PortalLevel } from '../crm/types';
 import {
   Key,
   Plus,
@@ -48,6 +49,10 @@ interface ApiKey {
   agent_all_jobs?: boolean | null;
   agent_invoices?: 'none' | 'read' | 'draft' | 'finalize' | null;
   agent_research?: boolean | null;
+  agent_customers?: 'none' | 'read' | 'write' | null;
+  agent_portal_level?: PortalLevel | null;
+  agent_portal_capabilities?: string[] | null;
+  agent_auto_save_customers?: boolean | null;
 }
 
 interface UserTag {
@@ -167,6 +172,10 @@ export default function Settings() {
   const [agentAllJobs, setAgentAllJobs] = useState(false);
   const [agentInvoices, setAgentInvoices] = useState<'none' | 'read' | 'draft' | 'finalize'>('none');
   const [agentResearch, setAgentResearch] = useState(false);
+  const [agentCustomers, setAgentCustomers] = useState<'none' | 'read' | 'write'>('none');
+  const [agentPortalLevel, setAgentPortalLevel] = useState<PortalLevel>('none');
+  const [agentPortalCaps, setAgentPortalCaps] = useState<PortalCapability[]>([]);
+  const [agentAutoSaveCustomers, setAgentAutoSaveCustomers] = useState(false);
   const [agentJobIds, setAgentJobIds] = useState<string[]>([]);
   const [agentAck, setAgentAck] = useState(false);
   const [agentJobs, setAgentJobs] = useState<Array<{ id: string; title: string; locked?: boolean }>>([]);
@@ -581,7 +590,7 @@ export default function Settings() {
       .catch(() => {});
   }, [agentEnabled]);
 
-  const resetAgentForm = () => { setAgentEnabled(false); setAgentAccess('read'); setAgentAllJobs(false); setAgentJobIds([]); setAgentAck(false); setAgentInvoices('none'); setAgentResearch(false); };
+  const resetAgentForm = () => { setAgentEnabled(false); setAgentAccess('read'); setAgentAllJobs(false); setAgentJobIds([]); setAgentAck(false); setAgentInvoices('none'); setAgentResearch(false); setAgentCustomers('none'); setAgentPortalLevel('none'); setAgentPortalCaps([]); setAgentAutoSaveCustomers(false); };
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -599,13 +608,35 @@ export default function Settings() {
         },
         body: JSON.stringify({
           name: newKeyName,
-          ...(agentEnabled ? { agent: { access: agentAccess, all_jobs: agentAllJobs, job_ids: agentAllJobs ? undefined : agentJobIds, invoices: agentAccess === 'write' ? agentInvoices : (agentInvoices === 'read' ? 'read' : 'none'), research: agentAccess === 'write' && agentResearch } } : {}),
+          ...(agentEnabled ? {
+            agent: {
+              access: agentAccess,
+              all_jobs: agentAllJobs,
+              job_ids: agentAllJobs ? undefined : agentJobIds,
+              invoices: agentAccess === 'write' ? agentInvoices : (agentInvoices === 'read' ? 'read' : 'none'),
+              research: agentAccess === 'write' && agentResearch,
+              customers: agentAccess === 'write' ? agentCustomers : (agentCustomers === 'read' ? 'read' : 'none'),
+              portal_level: agentPortalLevel,
+              ...(agentPortalLevel === 'custom' ? { portal_capabilities: agentPortalCaps } : {}),
+              auto_save_customers: agentAutoSaveCustomers,
+            },
+          } : {}),
         })
       });
 
       if (res.ok) {
         const data = await res.json();
-        setKeys([{ ...data.key, agent_access: agentEnabled ? agentAccess : null, agent_all_jobs: agentEnabled ? agentAllJobs : null, agent_invoices: agentEnabled ? (agentAccess === 'write' ? agentInvoices : (agentInvoices === 'read' ? 'read' : 'none')) : null, agent_research: agentEnabled && agentAccess === 'write' && agentResearch }, ...keys]);
+        setKeys([{
+          ...data.key,
+          agent_access: agentEnabled ? agentAccess : null,
+          agent_all_jobs: agentEnabled ? agentAllJobs : null,
+          agent_invoices: agentEnabled ? (agentAccess === 'write' ? agentInvoices : (agentInvoices === 'read' ? 'read' : 'none')) : null,
+          agent_research: agentEnabled && agentAccess === 'write' && agentResearch,
+          agent_customers: agentEnabled ? (agentAccess === 'write' ? agentCustomers : (agentCustomers === 'read' ? 'read' : 'none')) : null,
+          agent_portal_level: agentEnabled ? agentPortalLevel : null,
+          agent_portal_capabilities: agentEnabled && agentPortalLevel === 'custom' ? agentPortalCaps : null,
+          agent_auto_save_customers: agentEnabled ? agentAutoSaveCustomers : null,
+        }, ...keys]);
         setGeneratedKey({ rawKey: data.rawKey, name: data.key.name, agent: agentEnabled ? agentAccess : undefined });
         setNewKeyName('');
         resetAgentForm();
@@ -1652,6 +1683,48 @@ export default function Settings() {
                             <label className="flex items-start gap-2 text-sm text-gray-200"><input type="checkbox" className="mt-1" checked={agentResearch} onChange={e => setAgentResearch(e.target.checked)} /><span>Run AI research on jobs this key posts (uses the Research endpoint from Settings → AI; the endpoint is shared with the server for this key only).</span></label>
                           )}
 
+                          <div className="pt-2 border-t border-white/10 space-y-3">
+                            <div>
+                              <div className="text-xs font-medium text-gray-300 mb-2">Recurring Customers &amp; Saved Assets (CRM)</div>
+                              <div className="flex flex-wrap gap-3 text-sm text-gray-200">
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-customers" checked={agentCustomers === 'none'} onChange={() => setAgentCustomers('none')} /> None</label>
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-customers" checked={agentCustomers === 'read'} onChange={() => setAgentCustomers('read')} /> Read</label>
+                                <label className={`flex items-center gap-2 ${agentAccess !== 'write' ? 'opacity-40' : ''}`}><input type="radio" name="agent-customers" disabled={agentAccess !== 'write'} checked={agentCustomers === 'write'} onChange={() => setAgentCustomers('write')} /> Read + Write (link &amp; save customers/vehicles/properties)</label>
+                              </div>
+                            </div>
+
+                            <div>
+                              <div className="text-xs font-medium text-gray-300 mb-2">Customer Portal Access Tier (for Websites &amp; Mobile Apps)</div>
+                              <div className="flex flex-col gap-1.5 text-sm text-gray-200">
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-portal" checked={agentPortalLevel === 'none'} onChange={() => setAgentPortalLevel('none')} /> None (Agent API only)</label>
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-portal" checked={agentPortalLevel === 'level1'} onChange={() => { setAgentPortalLevel('level1'); setAgentPortalCaps([...PORTAL_LEVEL_PRESETS.level1]); }} /> Level 1: Customer Signup/Login, Profile, Saved Assets &amp; 1-Tap Bookings</label>
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-portal" checked={agentPortalLevel === 'level2'} onChange={() => { setAgentPortalLevel('level2'); setAgentPortalCaps([...PORTAL_LEVEL_PRESETS.level2]); }} /> Level 2: Level 1 + Live Job Stage &amp; Finalized Receipt/Invoice PDFs</label>
+                                <label className="flex items-center gap-2"><input type="radio" name="agent-portal" checked={agentPortalLevel === 'custom'} onChange={() => { setAgentPortalLevel('custom'); if (agentPortalCaps.length === 0) setAgentPortalCaps(['portal:auth', 'portal:profile']); }} /> Custom capabilities</label>
+                              </div>
+                              {agentPortalLevel === 'custom' && (
+                                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 rounded-xl bg-black/30 border border-white/10 p-3 text-xs text-gray-300">
+                                  {PORTAL_CAPABILITIES.map(cap => (
+                                    <label key={cap} className="flex items-center gap-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={agentPortalCaps.includes(cap)}
+                                        onChange={e => setAgentPortalCaps(e.target.checked ? [...agentPortalCaps, cap] : agentPortalCaps.filter(c => c !== cap))}
+                                      />
+                                      <span className="font-mono">{cap}</span>
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {(agentCustomers !== 'none' || agentPortalLevel !== 'none') && (
+                              <label className="flex items-start gap-2 text-xs text-gray-300">
+                                <input type="checkbox" className="mt-0.5" checked={agentAutoSaveCustomers} onChange={e => setAgentAutoSaveCustomers(e.target.checked)} />
+                                <span>Auto-create customers on guest bookings (overrides the opt-in checkbox default for this key)</span>
+                              </label>
+                            )}
+                          </div>
+
                           <div>
                             <div className="text-xs font-medium text-gray-300 mb-2">Which jobs?</div>
                             <label className="flex items-center gap-2 text-sm text-gray-200 mb-2"><input type="radio" name="agent-scope" checked={!agentAllJobs} onChange={() => setAgentAllJobs(false)} /> Only the jobs I select (recommended)</label>
@@ -1699,7 +1772,7 @@ export default function Settings() {
                               <span>Generated on {new Date(key.created_at).toLocaleDateString()}</span>
                               {key.agent_access && (
                                 <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                                  Agent access: {key.agent_access === 'write' ? 'read + write' : 'read only'} · {key.agent_all_jobs ? 'all jobs' : 'selected jobs'}{key.agent_invoices && key.agent_invoices !== 'none' ? ` · invoices: ${key.agent_invoices}` : ''}{key.agent_research ? ' · research' : ''}
+                                  Agent access: {key.agent_access === 'write' ? 'read + write' : 'read only'} · {key.agent_all_jobs ? 'all jobs' : 'selected jobs'}{key.agent_invoices && key.agent_invoices !== 'none' ? ` · invoices: ${key.agent_invoices}` : ''}{key.agent_research ? ' · research' : ''}{key.agent_customers && key.agent_customers !== 'none' ? ` · CRM: ${key.agent_customers}` : ''}{key.agent_portal_level && key.agent_portal_level !== 'none' ? ` · Portal: ${key.agent_portal_level}` : ''}{key.agent_auto_save_customers ? ' · auto-save' : ''}
                                 </span>
                               )}
                             </div>

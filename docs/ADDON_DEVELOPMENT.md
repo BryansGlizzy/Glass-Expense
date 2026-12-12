@@ -180,4 +180,30 @@ GlassExpense handles standalone subpath PWA installation **dynamically for every
 5. **Geolocation & reverse geocoding:** Always call `sdk.location.getCurrentPosition({ enableHighAccuracy: false })` instead of raw `navigator.geolocation` (iOS Safari blocks `navigator.geolocation` inside opaque-origin iframes), and route reverse geocoding through declared `manifest.proxies` via `sdk.proxyFetch(...)` so GlassExpense's strict `connect-src 'none'` sandbox CSP remains intact.
 6. **Icons inside opaque-origin iframes:** Always render `sdk.host.iconUrl` and `sdk.host.addonIconUrl` (pre-inlined as `data:` URLs by the host bridge) rather than hardcoding relative `/icon-192.png` or `/addons/...` paths.
 
+---
+
+## 6. Recurring Customers & Saved Assets (`sdk.customers`)
+
+Sandboxed addons can read and enrich recurring Customer profiles, their saved trade assets ("Subjects" — e.g. a Customer's Garage of Vehicles, Properties, or Equipment), and cross-job **Service History** while preserving GlassExpense's E2EE model.
+
+### Permissions
+Declare in `ge-addon.json`:
+```json
+"permissions": ["jobs:read", "jobs:write", "customers:read", "customers:write"]
+```
+
+### Tenant & Job-Scoped Access
+- Customers and Subjects are owned by the account owner (`owner_id`).
+- When a job is linked to a Customer (`sdk.customers.linkJob(jobId, customerId, subjectIds)`), GlassExpense wraps **only that Customer's key** under the job's key (`job_customer_access`). Assigned technicians can call `sdk.customers.getForJob(jobId)` and `sdk.customers.upsertSubject(...)` for that job's customer without accessing unrelated customers.
+
+### Available `sdk.customers` Methods
+- `sdk.customers.list(query?)` — List/search owner's customers (with saved `subjects[]`).
+- `sdk.customers.get(customerId)` — Load a single Customer & their saved Subjects.
+- `sdk.customers.getForJob(jobId)` — Load the Customer linked to a job (works for both owners and assigned technicians!).
+- `sdk.customers.upsert(input)` — Create or update a Customer profile (owner).
+- `sdk.customers.listSubjects(customerId, kind?)` — List saved Subjects (e.g. `'vehicle'`, `'property'`, `'equipment'`).
+- `sdk.customers.upsertSubject(customerId, subject)` — Save or enrich a Subject (e.g. saving a scanned VIN, license plate, updated odometer, or a newly added 2nd vehicle straight to the Customer's Garage).
+- `sdk.customers.linkJob(jobId, customerId, subjectIds?)` — Link a job & specific Subjects to a Customer.
+- `sdk.customers.listJobHistory(customerId, subjectId?)` — Retrieve past service visits (date, title, services, mileage, stage, invoice total & payment status) for the customer or filtered to one specific vehicle/asset.
+
 See a complete minimal working example in [`docs/examples/hello-addon/`](./examples/hello-addon/).

@@ -75,6 +75,40 @@ If you didn't request this, you can ignore this email.`,
   }, 'password reset');
 };
 
+export const sendPortalCodeEmail = async (opts: {
+  toEmail: string;
+  businessName: string;
+  code: string;
+  purpose: 'verify_email' | 'otp' | 'password_reset';
+  expiresMinutes: number;
+}) => {
+  const brand = opts.businessName || 'Customer Portal';
+  const subjectMap = {
+    verify_email: `${brand} — Verify your email (${opts.code})`,
+    otp: `${brand} — Your sign-in code (${opts.code})`,
+    password_reset: `${brand} — Reset your password (${opts.code})`,
+  } as const;
+  const headingMap = {
+    verify_email: 'Verify your email address',
+    otp: 'Your one-time sign-in code',
+    password_reset: 'Reset your password',
+  } as const;
+  await deliver({
+    name: brand,
+    to: opts.toEmail,
+    subject: subjectMap[opts.purpose],
+    text: `${headingMap[opts.purpose]} for ${brand}:\n\nCode: ${opts.code}\n\nThis code expires in ${opts.expiresMinutes} minutes. If you did not request this, you can safely ignore this email.`,
+    html: shell(`
+      <h2 style="color:#ffffff; margin:0 0 10px 0;">${esc(headingMap[opts.purpose])}</h2>
+      <p style="margin:0 0 16px 0;">Use the code below to continue with <strong>${esc(brand)}</strong>:</p>
+      <div style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:32px; font-weight:800; letter-spacing:0.25em; color:#ffffff; background:rgba(124,59,237,0.18); border:1px solid rgba(124,59,237,0.45); border-radius:14px; padding:16px; text-align:center; margin:0 0 16px 0;">
+        ${esc(opts.code)}
+      </div>
+      <p style="color:#9ca3af; font-size:13px; margin:0;">This code expires in ${opts.expiresMinutes} minutes. If you didn’t request this, you can ignore this email.</p>
+    `),
+  }, `portal ${opts.purpose}`);
+};
+
 export interface ActivityDigest {
   timeWindowStart: string;
   timeWindowEnd: string;

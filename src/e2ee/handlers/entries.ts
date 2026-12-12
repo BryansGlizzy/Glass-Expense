@@ -264,10 +264,26 @@ export const entryRoutes: Route[] = [
       const id = uuid();
       payload.id = id;
       const invoices = ['none', 'read', 'draft', 'finalize'].includes(agent.invoices) ? agent.invoices : 'none';
+      const customers = ['none', 'read', 'write'].includes(agent.customers) ? agent.customers : 'none';
+      const portalLevel = ['none', 'level1', 'level2', 'custom'].includes(agent.portal_level) ? agent.portal_level : 'none';
+      const portalCapabilities = Array.isArray(agent.portal_capabilities) ? agent.portal_capabilities.map(String) : undefined;
+      const autoSaveCustomers = Boolean(agent.auto_save_customers);
+      const includeCrm = customers !== 'none' || portalLevel !== 'none';
+      const includePortalConfig = portalLevel !== 'none';
       // Optional: let GE research jobs this key posts. The research endpoint is copied from the user's AI settings into the sealed bundle.
       const research = agent.research ? await researchConfigFromSettings() : undefined;
       if (agent.research && !research) bad('Set up the Research endpoint in Settings → AI before enabling research for this key');
-      payload.agent = { access: agent.access, all_jobs: !!agent.all_jobs, invoices, research: !!research, bundle: await buildAgentBundle(id, ids, research) };
+      payload.agent = {
+        access: agent.access,
+        all_jobs: !!agent.all_jobs,
+        invoices,
+        research: !!research,
+        customers,
+        portal_level: portalLevel,
+        ...(portalCapabilities ? { portal_capabilities: portalCapabilities } : {}),
+        auto_save_customers: autoSaveCustomers,
+        bundle: await buildAgentBundle(id, ids, research, { includeCrm, includePortalConfig }),
+      };
     }
     const r = await api<{ key: any }>('POST', '/api/keys', { body: payload });
     return ok({ key: r.key, rawKey: k.fullKey, headerKey: k.headerKey });

@@ -74,7 +74,11 @@ export default function JobInvoicePanel({ job, canEdit, onChanged }: { job: JobL
     } catch (e: any) { setMsg({ tone: 'error', text: e.message }); }
   };
 
-  const v = intake.vehicle; const vehicle = v ? [v.year, v.make, v.model, v.engine].filter(Boolean).join(' ') || v.raw : '';
+  const v = intake.vehicle;
+  const multiVehs = Array.isArray(intake.vehicles) && intake.vehicles.length > 1
+    ? intake.vehicles.map((mv, idx) => [mv.year, mv.make, mv.model, mv.engine].filter(Boolean).join(' ') || `Vehicle ${idx + 1}`).join(' · ')
+    : '';
+  const vehicle = multiVehs || (v ? [v.year, v.make, v.model, v.engine].filter(Boolean).join(' ') || v.raw : '');
   const hasIntake = !!(intake.contact.name || intake.contact.email || intake.contact.phone || vehicle || intake.services.length || intake.symptoms);
 
   return (

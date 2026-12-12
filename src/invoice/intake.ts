@@ -5,6 +5,18 @@
  */
 
 export interface IntakeWarning { code: string; message: string }
+export interface IntakeVehicle {
+  id: string;
+  raw?: string;
+  year?: number | string;
+  make?: string;
+  model?: string;
+  engine?: string;
+  vin?: string;
+  licensePlate?: string;
+  mileage?: string;
+  notes?: string;
+}
 export interface JobIntake {
   v: 1;
   source: 'api' | 'manual' | 'import';
@@ -14,6 +26,8 @@ export interface JobIntake {
   location?: { raw: string; street?: string; city?: string; region?: string; postal?: string; kind: 'customer_site' | 'shop' | 'unknown' };
   services: string[];
   vehicle?: { raw?: string; year?: number; make?: string; model?: string; engine?: string; vin?: string };
+  /** Multiple vehicles associated with a single job (vehicle[0] is also mirrored into `vehicle` + `fields` for compatibility). */
+  vehicles?: IntakeVehicle[];
   /** Free-form detail values keyed by the variable names the user defined in Settings → Invoices → Detail fields (year, make, venue, ...). */
   fields?: Record<string, string>;
   partsPolicy: 'own-parts' | 'request-inspection' | 'unknown';
@@ -390,12 +404,15 @@ export function resolveJobIntake(job: IntakeJobSource | null | undefined, now: D
     !(w.code === 'phone_missing' && contact.phone) && !(w.code === 'email_missing' && contact.email)
   );
 
+  const storedVehicles = Array.isArray(stored.vehicles) && stored.vehicles.length > 0 ? stored.vehicles : undefined;
+
   return {
     ...stored,
     v: 1,
     contact,
     ...(location ? { location } : {}),
     ...(mergedVehicle ? { vehicle: mergedVehicle } : {}),
+    ...(storedVehicles ? { vehicles: storedVehicles } : {}),
     ...(mergedFields && Object.keys(mergedFields).length ? { fields: mergedFields } : {}),
     services: stored.services?.length ? stored.services : parsed.services,
     partsPolicy: stored.partsPolicy && stored.partsPolicy !== 'unknown' ? stored.partsPolicy : parsed.partsPolicy,
@@ -404,4 +421,25 @@ export function resolveJobIntake(job: IntakeJobSource | null | undefined, now: D
     extra: { ...(parsed.extra ?? {}), ...(stored.extra ?? {}) },
     warnings,
   };
+}
+
+/** Returns all vehicles on an intake, synthesizing a single-vehicle list from legacy `vehicle` + `fields` when `vehicles` is absent. */
+export function vehiclesOfIntake(intake: JobIntake | null | undefined): IntakeVehicle[] {
+  if (!intake) return [];
+  if (Array.isArray(intake.vehicles) && intake.vehicles.length > 0) return intake.vehicles;
+  const v = intake.vehicle;
+  const plate = intake.fields?.license_plate || '';
+  const mileage = intake.fields?.mileage || '';
+  if (!v && !plate && !mileage) return [];
+  return [{
+    id: 'veh-1',
+    ...(v?.raw ? { raw: v.raw } : {}),
+    ...(v?.year !== undefined && v?.year !== null ? { year: v.year } : {}),
+    ...(v?.make ? { make: v.make } : {}),
+    ...(v?.model ? { model: v.model } : {}),
+    ...(v?.engine ? { engine: v.engine } : {}),
+    ...(v?.vin ? { vin: v.vin } : {}),
+    ...(plate ? { licensePlate: plate } : {}),
+    ...(mileage ? { mileage } : {}),
+  }];
 }

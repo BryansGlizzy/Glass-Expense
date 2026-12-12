@@ -1,5 +1,6 @@
 import { addEvent, geOf, withGe, type Actor } from './ge';
 import { todayIso } from './model';
+import { summarizePayments } from './salestax';
 import { calculateTotals } from './totals';
 import type { InvoicingSettings } from './settings';
 import type { Invoice } from './types';
@@ -56,9 +57,10 @@ export function confirmEstimate(invoice: Invoice, actor: Actor & { by: 'human' |
   if (!isEstimate(invoice)) throw new ConfirmError('This document is already a final invoice.');
   const now = opts.now ?? new Date();
   const today = todayIso(now);
+  const alreadyPaid = invoice.meta.status === 'Paid' || summarizePayments(invoice).fullyPaid;
   let out: Invoice = {
     ...invoice,
-    meta: { ...invoice.meta, docType: 'invoice', status: 'Draft', date: today, dueDate: opts.settings && opts.settings.defaults.dueDays > 0 ? addDays(today, opts.settings.defaults.dueDays) : '' },
+    meta: { ...invoice.meta, docType: 'invoice', status: alreadyPaid ? 'Paid' : 'Draft', date: today, dueDate: opts.settings && opts.settings.defaults.dueDays > 0 ? addDays(today, opts.settings.defaults.dueDays) : '' },
   };
   out = withGe(out, { review: { by: actor.by, ...(actor.keyId ? { keyId: actor.keyId } : {}), at: now.toISOString(), note: note.slice(0, 2000) }, pending: [...new Set([...geOf(out).pending, 'swapTerms', 'defaults'])] });
   return addEvent(out, actor, 'confirmed', note.slice(0, 500), now);
