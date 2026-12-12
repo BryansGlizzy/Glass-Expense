@@ -8,7 +8,7 @@ Offline-first PWA and Android app for contractors and small businesses: job-base
 | :--- | :--- |
 | Frontend | React 19, Vite, Tailwind v4, Capacitor (Android), Workbox PWA |
 | Backend | Express, Socket.IO, SQLite (`better-sqlite3`) |
-| Docs | [Architecture](docs/DOCUMENTATION.md) · [API & calendar integration](docs/API.md) · [Tax engine](docs/TAX_SYSTEM.md) · [Invoicing](docs/DOCUMENTATION.md#13-invoicing--estimates-subsystem) |
+| Docs | [Architecture](docs/DOCUMENTATION.md) · [API & calendar](docs/API.md) · [Customer Portal & CRM](docs/PORTAL_GUIDE.md) · [Addons](docs/ADDON_DEVELOPMENT.md) · [Tax engine](docs/TAX_SYSTEM.md) · [Invoicing](docs/DOCUMENTATION.md#13-invoicing--estimates-subsystem) |
 
 ## Quick start
 
@@ -97,7 +97,16 @@ All settings are documented in [`.env.example`](.env.example) and [docs/DOCUMENT
 
 ## Invoices, estimates and your website
 
-The **Invoices** tab builds estimates and invoices from a job: customer, vehicle, number and the website's rates arrive pre-filled, you add labor and parts (or one-click **Service Packages**), review, and confirm the estimate into a final invoice. Send it by e-mail with PayPal / Venmo / Cash App / Zelle options, or print / download the PDF. Everything is encrypted in your browser; e-mail and AI are opt-in features that you switch on in Settings. A website can post jobs with structured fields, its rates and an `external_ref` through the agent API ([API.md §3A](docs/API.md#3a-agent-api-for-automations-and-ai-agents-opt-in-keys)); with research enabled on that key, GlassExpense researches the job itself. Local AI models need their address in `AI_ALLOWED_HOSTS`.
+The **Invoices** tab builds estimates and invoices from a job: customer, vehicle(s) (with single-vehicle and **Page per Vehicle** multi-vehicle layouts), number and the website's rates arrive pre-filled, you add labor, parts, and dynamic fees (or one-click **Service Packages**), record payments (including marking an Estimate `Paid` without finalizing it), review, and confirm estimates into final invoices. Send by e-mail with PayPal / Venmo / Cash App / Zelle options, or print / download the PDF. Everything is encrypted in your browser; e-mail and AI are opt-in features that you switch on in Settings. A website can post jobs with structured fields, its rates and an `external_ref` through the agent API ([API.md §3A](docs/API.md#3a-agent-api-for-automations-and-ai-agents-opt-in-keys)); with research enabled on that key, GlassExpense researches the job itself. Local AI models need their address in `AI_ALLOWED_HOSTS`.
+
+## Recurring Customers, Saved Assets & Customer Portal
+
+GlassExpense includes a trade-agnostic, end-to-end encrypted **Customer & Saved Assets ("Subjects")** store (`/customers`) and a standardized **Customer Portal API** (`/api/portal/v1/*`) so websites, mobile apps, and field addons can all share one central encrypted customer datastore:
+- **Saved Variables for Any Trade:** Attach Vehicles, Houses/Properties, Workplaces, Equipment, Projects, or Custom assets to recurring customers, encrypted under deterministic per-customer HKDF keys (`customers` + `customer_subjects`) with HMAC-SHA256 blind indexes for email/phone lookup.
+- **Job-Scoped Sharing:** Linking a job to a customer wraps only that customer's key under the job key (`job_customer_access`) so assigned technicians can view and enrich that job's customer assets in addons like GE-Automotive without accessing unrelated customers.
+- **Standardized Customer Auth & Composable Portal Tiers:** Configure **Level 1** (Email+Password signup/login, 6-digit Email OTP, safe guest-to-account claiming, profile, saved assets, 1-tap bookings) or **Level 2** (+ live job stage & finalized Invoice/Paid Receipt PDF downloads) per API key in **Settings → API Keys**.
+- **Opt-In Guest Saving by Default:** Guest bookings only create a new Customer record when `save_customer: true` is sent (or key-level `auto_save_customers: true` is enabled), while returning guests matching an existing blind index are silently linked on the backend with zero data leaked.
+- Full integration & copy-paste BFF guide: [docs/PORTAL_GUIDE.md](docs/PORTAL_GUIDE.md).
 
 ## For integrations
 

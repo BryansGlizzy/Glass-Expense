@@ -51,7 +51,9 @@ glassexpense/
 │
 ├── android/                          # Native Android Capacitor container
 ├── docs/
-│   ├── API.md                        # API reference incl. the calendar API + caller-side decryption guide
+│   ├── API.md                        # API reference incl. Calendar, Agent, CRM, and Portal APIs
+│   ├── PORTAL_GUIDE.md               # Copy-paste guide for Customer Portal auth, Level 1/2, opt-in save & BFF proxies
+│   ├── ADDON_DEVELOPMENT.md          # Sandboxed v2 addon manifest, SDK, proxies, and PWA guide
 │   ├── DOCUMENTATION.md              # This document
 │   ├── TAX_SYSTEM.md                 # Tax calculation engine deep-dive
 │   └── examples/                     # Tested caller-decrypt clients (Node, browser, Python) + test vector
@@ -67,7 +69,8 @@ glassexpense/
 │   ├── middleware.ts                 # Sessions, API-key scoping, access guards, rate limits, uploads
 │   ├── helpers.ts · server-crypto.ts # User payload/validators · opt-in calendar-key wrapping (SERVER_WRAP_KEY)
 │   ├── db.ts                         # Schema + idempotent migrations (incl. E2EE columns/tables)
-│   ├── routes/                       # auth · admin · settings · data (/api/v2) · agent · ai · invoices-mail · legacy (migration) · ocr
+│   ├── routes/                       # auth · admin · settings · data (/api/v2) · customers · portal · agent · ai · invoices-mail · legacy (migration) · ocr
+│   ├── crm-core.ts                   # Server-side E2EE Customer & Saved Subject engine (for opted-in Agent/Portal keys)
 │   ├── agent-core.ts · research.ts   # Agent permission model shared by the routes and the in-process research worker · AI research for posted jobs
 │   ├── ai-client.ts                  # One SSRF-guarded OpenAI-compatible client (long timeouts, no redirects)
 │   ├── sweeps.ts · push.ts           # Activity digests, content-free reminders · Firebase push
@@ -98,6 +101,7 @@ glassexpense/
 │   ├── pages/                        # Primary application views / routes
 │   │   ├── AdminPortal.tsx           # Super-admin dashboard: system telemetry, user limits, tiers
 │   │   ├── ApiDocs.tsx               # Interactive API documentation & self-hosting instructions
+│   │   ├── Customers.tsx             # E2EE Recurring Customers, Saved Assets & Service History directory (/customers)
 │   │   ├── Dashboard.tsx             # Project dashboard: job cards, calendar toggle, key migration
 │   │   ├── ForgotPassword.tsx        # Password reset initiation view
 │   │   ├── Home.tsx                  # High-converting landing page showcasing glassmorphic UI
@@ -840,3 +844,25 @@ Keys have an invoice permission `none < read < draft < finalize` (`draft`/`final
 - **Manual checks** (no browser available to automated tests): print dialog and page breaks, the editor at 360 px, a screen-reader pass, Android download behavior, pay links opening with a real account, and a real LLM run (only a stub provider is tested).
 - **Compatibility**: documents saved before dynamic mode are still read and printed; the JSON import/export format is the document itself (plus the optional `ge` block); `/api/invoice-templates` keeps its v1 shape; older exported JSON files (without `fees` / `details`) still import and print.
 - **Risk to remember**: `Job.tsx` and `Settings.tsx` are very large; new invoicing UI lives in its own components and touches them minimally.
+
+---
+
+## 14. Recurring Customers, Saved Assets ("Subjects") & Customer Portal
+
+GlassExpense acts as the central end-to-end encrypted data store for recurring customers and their saved trade variables (`src/crm/types.ts`, `src/e2ee/customers.ts`, `server/crm-core.ts`, `server/routes/customers.ts`, `server/routes/portal.ts`).
+
+### 14.1 Key Hierarchy & Zero-Knowledge Invariant
+- `crmKey = HKDF-SHA256(masterKey, "glassexpense/crm-data/v2")`
+- `crmIndexKey = HKDF-SHA256(masterKey, "glassexpense/crm-index/v2")`
+- Per-customer key: `customerKey = HKDF-SHA256(crmKey, "glassexpense/customer/v2|<customerId>")`
+- Blind indexes: `HMAC-SHA256(crmIndexKey, normalizedEmailOrPhone.trim().toLowerCase())` stored in `customers.email_hash` / `customers.phone_hash` — plaintext PII is never stored in SQLite.
+- **Job-scoped sharing:** Linking a job wraps `customerKey` under `jobKey` (`job_customer_access`, AAD `job-customer|<jobId>|<customerId>`), allowing assigned technicians to view/enrich that job's customer & subjects via `sdk.customers.getForJob(jobId)` without accessing unrelated customers.
+
+### 14.2 Agent & Portal Access Model
+- Opt-in per API key in **Settings → API Keys** (`customers`: `none | read | write`; `portal_level`: `none | level1 | level2 | custom`; `portal_capabilities[]`; `auto_save_customers`). Only keys explicitly granted CRM or Portal access receive `crm_key` / `crm_index_key` sealed inside `SERVER_WRAP_KEY`.
+- **Guest booking opt-in default:** `POST /api/agent/v1/jobs` does not create a new Customer unless `save_customer: true` (or key-level `auto_save_customers: true`). Existing customers matched by blind index are silently linked without returning any saved customer/subject data to unauthenticated callers.
+- **Customer Portal (`/api/portal/v1/*`):** Standardized Email+Password signup/login, 6-digit Email OTP (`delivery: "ge_smtp" | "caller"`), safe guest-to-account claiming after email verification, Level 1 profile/subjects/1-tap bookings, and Level 2 live job stage + in-memory PDF streaming of finalized invoices & paid receipts (blocking unshared draft estimates with `403` and stripping `privateNotes`/`tags` everywhere). See [PORTAL_GUIDE.md](PORTAL_GUIDE.md) for the complete integration guide.
+
+### 14.3 Multi-Vehicle & Payment Invoicing Upgrades
+- Invoices support multiple vehicles (`intake.vehicles[]` + `invoice.vehicles[]`) with a **Page per Vehicle** PDF/print layout (default) and compact layout toggle, preserving single-vehicle compatibility.
+- Recording a payment via `sdk.jobs.recordPayment()` or the Invoice Editor marks an Estimate `Paid` **without** finalizing `docType` into `'invoice'`, preserves `status: 'Paid'` if later finalized, and syncs a deterministic income entry on the job.

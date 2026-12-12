@@ -110,7 +110,7 @@ GlassExpense provides a complete, standardized auth API under `/api/portal/v1/*`
    - `POST /api/portal/v1/auth/otp/verify` `{ email, code }` → `{ access_token, refresh_token, customer, subjects }`.
 5. **Password Reset**:
    - `POST /api/portal/v1/auth/password/forgot` `{ email, delivery? }`
-   - `POST /api/portal/v1/auth/password/reset` `{ email, code, newPassword }` (revokes all existing refresh tokens).
+   - `POST /api/portal/v1/auth/password/reset` `{ email, code, password }` (also accepts `newPassword`; revokes all existing refresh tokens).
 6. **Token Rotation & Logout**:
    - `POST /api/portal/v1/auth/refresh` `{ refresh_token }` → new `{ access_token, refresh_token }`.
    - `POST /api/portal/v1/auth/logout` `{ refresh_token }`.
@@ -146,4 +146,5 @@ Send both `x-portal-key: <public_half>` and `Authorization: Bearer <customer_acc
 Ready-to-use reference files are included in `futures-services/` and `futures-services/website-template/`:
 - `lib/ge-portal.ts` — Zero-dependency TypeScript client SDK with automatic JWT refresh
 - `app/api/portal/[...path]/route.ts` — Next.js App Router BFF proxy (with PDF streaming & optional `PORTAL_EMAIL_DELIVERY=caller`)
-- `components/CustomerPortalBar.tsx` — Drop-in Returning Customer Auth modal, saved-asset autofill chips, and Level 2 Bookings & Receipts drawer
+- `components/CustomerPortalBar.tsx` — Drop-in Returning Customer Auth modal (portaled to `document.body`), saved-asset autofill chips, and Level 2 Bookings & Receipts drawer
+- **Recommended Post-Booking UX**: When an unauthenticated guest opts into saving their info (or on a full-auto site), show a confirmation card right after submit explaining they can autofill next time via **Sign In → Email Code**, with one-tap **Set a Password Now** and **Sign In with Email Code** buttons pre-filled with their name & email (implemented in `ContactForm.tsx` and `DynamicServiceForm.tsx`).
