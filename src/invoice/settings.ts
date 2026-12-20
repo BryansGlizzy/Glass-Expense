@@ -82,7 +82,7 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T)
 const METHOD_LABELS: Record<PaymentMethodKey, string> = { paypal: 'PayPal', venmo: 'Venmo', cashapp: 'Cash App', zelle: 'Zelle', cash: 'Cash', check: 'Check', other: 'Other' };
 
 export const DEFAULT_EMAIL_SUBJECT = '{{docTitle}} {{invoice.number}} from {{shop.name}}';
-export const DEFAULT_EMAIL_BODY = 'Hi {{customer.firstName}},\n\nPlease find your {{docTitle}} {{invoice.number}} attached. The total is {{total}}.\n\n{{payOptions}}\n\nThank you,\n{{shop.name}}\n{{shop.phone}}';
+export const DEFAULT_EMAIL_BODY = 'Hi {{customer.firstName}},\n\nPlease find your {{docTitle}} {{invoice.number}} attached. The total is {{total}}.\n\n{{payOptions}}\n\n{{noteLinks}}\n\nThank you,\n{{shop.name}}\n{{shop.phone}}';
 
 /** Detail-field presets. "Automotive" is one example; the user can build any set. Keys match what a mechanic's website posts as `vehicle`. */
 export const FIELD_PRESETS: Record<string, { title: string; fields: FieldDef[] }> = {

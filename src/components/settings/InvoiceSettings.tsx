@@ -116,7 +116,7 @@ export default function InvoiceSettings() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3"><Field label="Reply-To address"><TextIn type="email" value={s.email.replyTo} onChange={v => up('email', { replyTo: v })} placeholder={s.shop.email || 'you@example.com'} /></Field>
           <label className="flex items-end gap-2 pb-2 text-sm text-gray-200"><input type="checkbox" checked={s.email.bccMe} onChange={e => up('email', { bccMe: e.target.checked })} />Send me a copy (Bcc)</label>
           <Field label="Subject template" className="sm:col-span-2"><TextIn value={s.email.subject} onChange={v => up('email', { subject: v })} /></Field>
-          <Field label="Message template" className="sm:col-span-2" hint="Variables: {{docTitle}} {{invoice.number}} {{shop.name}} {{shop.phone}} {{customer.name}} {{customer.firstName}} {{total}} {{payOptions}}"><textarea rows={7} className={inputCls} value={s.email.body} onChange={e => up('email', { body: e.target.value })} /></Field></div>
+          <Field label="Message template" className="sm:col-span-2" hint="Variables: {{docTitle}} {{invoice.number}} {{shop.name}} {{shop.phone}} {{customer.name}} {{customer.firstName}} {{total}} {{payOptions}} {{noteLinks}}"><textarea rows={7} className={inputCls} value={s.email.body} onChange={e => up('email', { body: e.target.value })} /></Field></div>
         <Btn size="sm" variant="ghost" className="mt-2" onClick={() => up('email', { subject: DEFAULT_EMAIL_SUBJECT, body: DEFAULT_EMAIL_BODY })}>Reset templates</Btn>
       </Card>
 

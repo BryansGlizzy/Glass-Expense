@@ -346,6 +346,25 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         await writeJob(jobId, nextBlob, { start_date: job.start_date, end_date: job.end_date });
         invalidate('jobs');
         const updated = await getJob(jobId);
+
+        // Non-destructively sync newly saved vehicle/intake info into any existing editable Estimate or Draft invoice for this job.
+        if (updated) {
+          try {
+            const [allInvoices, invSettings] = await Promise.all([invoicesApi.list(), loadInvoicingSettings()]);
+            const editableDrafts = allInvoices.filter(
+              r => r.job_id === jobId && r.can_edit && (r.invoice.meta?.docType === 'estimate' || r.invoice.meta?.status === 'Draft'),
+            );
+            const resolvedIntake = resolveJobIntake(updated);
+            for (const draft of editableDrafts) {
+              const fresh = buildNewInvoice({ job: updated, intake: resolvedIntake, settings: invSettings, docType: draft.invoice.meta.docType }).invoice;
+              const refreshed = refreshFromJob(draft.invoice, fresh);
+              if (refreshed.changed.length > 0) {
+                await invoicesApi.update(draft.id, refreshed.invoice, draft.rev);
+              }
+            }
+          } catch { /* non-blocking: job intake is already saved */ }
+        }
+
         return updated ? hydrateJob(updated) : null;
       },
 

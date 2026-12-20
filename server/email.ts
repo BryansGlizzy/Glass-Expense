@@ -245,8 +245,15 @@ export async function sendInvoiceEmail(m: InvoiceEmail): Promise<InvoiceEmailRes
   } catch { return { ok: false, code: 'send_failed' }; }
 }
 
+const linkifyEscapedText = (escaped: string): string =>
+  escaped.replace(/https?:\/\/[^\s<"]+/gi, (match) => {
+    const clean = match.replace(/[.,;:!?)\]]+$/, '');
+    const suffix = match.slice(clean.length);
+    return `<a href="${clean}" style="color:#1f5bd9;text-decoration:underline">${clean}</a>${suffix}`;
+  });
+
 export const renderInvoiceEmailHtml = (text: string, links: Array<{ label: string; url: string }>): string => {
-  const body = esc(text).replace(/\r?\n/g, '<br/>');
+  const body = linkifyEscapedText(esc(text)).replace(/\r?\n/g, '<br/>');
   const buttons = links.map(l => `<a href="${esc(l.url)}" style="display:inline-block;margin:4px 6px 4px 0;padding:10px 18px;background:#1f5bd9;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Pay with ${esc(l.label)}</a>`).join('');
   return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#111827"><div>${body}</div>${buttons ? `<p style="margin-top:16px">${buttons}</p>` : ''}</div>`;
 };

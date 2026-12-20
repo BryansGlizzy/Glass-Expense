@@ -1,6 +1,6 @@
 import { addPartItem, createEmptyInvoice, createId, todayIso } from './model';
 import { displayPhone, vehiclesOfIntake, type IntakeVehicle, type IntakeWarning, type JobIntake } from './intake';
-import { DEFAULT_DETAILS_TITLE, detailSetFor, effectiveRates, quoteVariable, type DetailSet, type InvoicingSettings } from './settings';
+import { DEFAULT_DETAILS_TITLE, FIELD_PRESETS, detailSetFor, effectiveRates, quoteVariable, type DetailSet, type InvoicingSettings } from './settings';
 import type { DetailField, DocType, FeeLine, Invoice, InvoiceVehicle } from './types';
 
 /**
@@ -37,18 +37,41 @@ const first = <T,>(...candidates: Array<[T | null | undefined | '', Provenance]>
   return ['', 'default'];
 };
 
-/** Vehicle values a mechanic's website posts as `vehicle{...}`: they fill detail fields with the same keys. */
-const vehicleValue = (v: JobIntake['vehicle'], key: string): string => {
-  if (!v) return '';
-  const x = (({ year: v.year, make: v.make, model: v.model, engine: v.engine, vin: v.vin }) as Record<string, unknown>)[key];
+/** Vehicle values a mechanic's website or GE-Automotive posts as `vehicle{...}` / `vehicles[0]`: they fill detail fields with the same keys. */
+const vehicleValue = (intake: JobIntake | null, key: string): string => {
+  if (!intake) return '';
+  const primary = Array.isArray(intake.vehicles) && intake.vehicles.length > 0 ? intake.vehicles[0] : null;
+  const v = intake.vehicle;
+  const map: Record<string, unknown> = {
+    year: primary?.year ?? v?.year,
+    make: primary?.make || v?.make,
+    model: primary?.model || v?.model,
+    engine: primary?.engine || v?.engine,
+    vin: primary?.vin || v?.vin,
+    license_plate: primary?.licensePlate,
+    licensePlate: primary?.licensePlate,
+    mileage: primary?.mileage,
+  };
+  const x = map[key];
   return x === undefined || x === null ? '' : String(x);
+};
+
+/** True when the intake carries any automotive vehicle data (e.g. scanned/entered in GE-Automotive or posted by a booking form). */
+const hasIntakeVehicleData = (intake: JobIntake | null): boolean => {
+  if (!intake) return false;
+  if (Array.isArray(intake.vehicles) && intake.vehicles.some(v => !!(v.year || v.make || v.model || v.vin || v.licensePlate || v.mileage || v.engine))) return true;
+  const v = intake.vehicle;
+  if (v && !!(v.year || v.make || v.model || v.vin || v.engine)) return true;
+  const f = intake.fields;
+  if (f && !!(f.vin || f.license_plate || f.mileage)) return true;
+  return false;
 };
 
 /** The value for one detail field: the intake's `fields[key]`, a matching vehicle value, an unlabelled "Label: value" from the text, then the field's default. */
 export function fieldValue(intake: JobIntake | null, def: { key: string; label: string; default: string }): { value: string; source: Provenance } {
   const fromFields = intake?.fields?.[def.key];
   if (fromFields) return { value: fromFields, source: 'intake' };
-  const fromVehicle = vehicleValue(intake?.vehicle, def.key);
+  const fromVehicle = vehicleValue(intake, def.key);
   if (fromVehicle) return { value: fromVehicle, source: 'intake' };
   if (intake) for (const [k, v] of Object.entries(intake.extra)) if (v && (k.toLowerCase() === def.label.toLowerCase() || k.toLowerCase() === def.key)) return { value: v, source: 'intake' };
   return { value: def.default, source: def.default ? 'settings' : 'default' };
@@ -106,8 +129,12 @@ export function buildNewInvoice(opts: {
   });
 
   // Detail fields: the preset linked to this job's number (AUTO-A00001 → the set that lists AUTO), each field filled by its key.
+  // When no custom detail set matches yet the job carries automotive vehicle data (e.g. synced from GE-Automotive), fall back to the
+  // automotive preset so VIN, license plate, mileage, year/make/model and engine carry over to the invoice automatically.
   const detailSet = detailSetFor(settings.detailSets, [job?.invoice_number, job?.invoice_tag]);
-  const fields: DetailField[] = (detailSet?.fields ?? []).map(def => {
+  const fallbackAuto = !detailSet && hasIntakeVehicleData(intake) ? FIELD_PRESETS.automotive : null;
+  const effectiveFieldDefs = detailSet?.fields ?? fallbackAuto?.fields ?? [];
+  const fields: DetailField[] = effectiveFieldDefs.map(def => {
     const v = fieldValue(intake, def); prov[`details.${def.key}`] = v.source;
     return { key: def.key, label: def.label, type: def.type, value: v.value };
   });
@@ -116,6 +143,8 @@ export function buildNewInvoice(opts: {
   const baseTerms = docType === 'estimate' ? settings.terms.estimateTerms : settings.terms.invoiceTerms;
   const terms = [baseTerms, ownPartsClause].filter(Boolean).join('\n\n');
 
+  const intakeVehicles = vehiclesOfIntake(intake);
+  const primaryVeh = intakeVehicles[0];
   const dueDays = docType === 'estimate' ? settings.defaults.estimateValidDays : settings.defaults.dueDays;
   const invoice = createEmptyInvoice({
     meta: {
@@ -129,6 +158,18 @@ export function buildNewInvoice(opts: {
       email: String(take('customer.email', [intake?.contact.email, 'intake'], [job?.client_email, 'job'])),
       address: String(take('customer.address', [job?.client_address, 'job'], [intake?.location?.raw, 'intake'])),
     },
+    ...(primaryVeh ? {
+      vehicle: {
+        year: primaryVeh.year !== undefined && primaryVeh.year !== null ? String(primaryVeh.year) : '',
+        make: primaryVeh.make || '',
+        model: primaryVeh.model || '',
+        vin: primaryVeh.vin || intake?.fields?.vin || '',
+        licensePlate: primaryVeh.licensePlate || intake?.fields?.license_plate || '',
+        mileage: primaryVeh.mileage || intake?.fields?.mileage || '',
+        engine: primaryVeh.engine || '',
+        serviceAdvisor: '',
+      },
+    } : {}),
     settings: {
       taxRate: Number(taxRate) || 0, taxLabor: settings.tax.taxLabor, discountType: settings.defaults.discountType, discountValue: settings.defaults.discountValue,
       shopSuppliesRate: 0, shopSuppliesCap: 0, hazardousWasteFee: 0, travelFee: 0, miscFee: 0,
@@ -139,9 +180,8 @@ export function buildNewInvoice(opts: {
     },
   }, now);
   invoice.fees = fees;                                    // dynamic fees mode
-  invoice.details = { title: detailSet?.title ?? DEFAULT_DETAILS_TITLE, fields, ...(detailSet ? { setId: detailSet.id } : {}) };
+  invoice.details = { title: detailSet?.title ?? fallbackAuto?.title ?? DEFAULT_DETAILS_TITLE, fields, ...(detailSet ? { setId: detailSet.id } : {}) };
 
-  const intakeVehicles = vehiclesOfIntake(intake);
   if (intakeVehicles.length > 1) {
     invoice.vehicles = intakeVehicles.map(v => intakeVehicleToInvoiceVehicle(v, detailSet));
     invoice.meta.pagePerVehicle = true;
@@ -152,7 +192,12 @@ export function buildNewInvoice(opts: {
   return { invoice, provenance: prov, warnings: intake?.warnings ?? [] };
 }
 
-const PATHS = ['meta.invoiceNumber', 'customer.name', 'customer.phone', 'customer.email', 'customer.address', 'settings.taxRate', 'notes.customerNotes', 'notes.termsAndConditions'] as const;
+const PATHS = [
+  'meta.invoiceNumber',
+  'customer.name', 'customer.phone', 'customer.email', 'customer.address',
+  'vehicle.year', 'vehicle.make', 'vehicle.model', 'vehicle.vin', 'vehicle.licensePlate', 'vehicle.mileage', 'vehicle.engine',
+  'settings.taxRate', 'notes.customerNotes', 'notes.termsAndConditions',
+] as const;
 
 const getPath = (inv: Invoice, path: string): unknown => {
   if (path.startsWith('details.')) return inv.details?.fields.find(f => f.key === path.slice(8))?.value;
@@ -174,13 +219,24 @@ export const prefillSnapshot = (inv: Invoice): Record<string, unknown> => Object
 export function refreshFromJob(current: Invoice, fresh: Invoice): { invoice: Invoice; changed: string[] } {
   const snap = ((current.ge?.prefill as any)?.snapshot ?? {}) as Record<string, unknown>;
   let out = current; const changed: string[] = [];
+
+  // If the existing document had no detail fields at all yet (e.g. created before vehicle info was scanned/saved in GE-Automotive),
+  // adopt the freshly populated detail fields cleanly.
+  if ((!out.details || out.details.fields.length === 0) && fresh.details && fresh.details.fields.some(f => f.value.trim() !== '')) {
+    out = { ...out, details: { ...fresh.details, fields: fresh.details.fields.map(f => ({ ...f })) } };
+    for (const f of fresh.details.fields) {
+      if (f.value.trim() !== '') changed.push(`details.${f.key}`);
+    }
+  }
+
   for (const p of pathsOf(fresh)) {
-    if (p.startsWith('details.') && !current.details?.fields.some(f => f.key === p.slice(8))) continue;
-    const mine = getPath(current, p), was = snap[p], now = getPath(fresh, p);
+    if (changed.includes(p)) continue;
+    if (p.startsWith('details.') && !out.details?.fields.some(f => f.key === p.slice(8))) continue;
+    const mine = getPath(out, p), was = snap[p], now = getPath(fresh, p);
     const isUneditedBlank = was === undefined && (mine === '' || mine === 0 || mine === undefined);
     if ((mine === was || isUneditedBlank) && mine !== now) { out = setPath(out, p, now); changed.push(p); }
   }
-  // Merge any additional vehicles added on the job without overwriting existing edited vehicles.
+  // Merge any additional vehicles or newly scanned blank vehicle fields (VIN, plate, mileage, etc.) without overwriting user edits.
   if (Array.isArray(fresh.vehicles) && fresh.vehicles.length > 1) {
     const existing = Array.isArray(out.vehicles) ? out.vehicles : [];
     const byId = new Map(existing.map(v => [v.id, v]));
@@ -188,7 +244,26 @@ export function refreshFromJob(current: Invoice, fresh: Invoice): { invoice: Inv
     const merged: InvoiceVehicle[] = fresh.vehicles.map(fv => {
       const cur = byId.get(fv.id);
       if (!cur) { vehChanged = true; return fv; }
-      return cur;
+      const nextVeh: InvoiceVehicle = { ...cur };
+      for (const k of ['year', 'make', 'model', 'vin', 'licensePlate', 'mileage', 'engine'] as const) {
+        if (!nextVeh[k] && fv[k]) { nextVeh[k] = fv[k]; vehChanged = true; }
+      }
+      if (Array.isArray(fv.details) && fv.details.length > 0) {
+        if (!Array.isArray(nextVeh.details) || nextVeh.details.length === 0) {
+          nextVeh.details = fv.details.map(d => ({ ...d }));
+          vehChanged = true;
+        } else {
+          const fvByKey = new Map(fv.details.map(d => [d.key, d.value]));
+          let detChanged = false;
+          const nextDetails = nextVeh.details.map(d => {
+            const incoming = fvByKey.get(d.key);
+            if (!d.value && incoming) { detChanged = true; return { ...d, value: incoming }; }
+            return d;
+          });
+          if (detChanged) { nextVeh.details = nextDetails; vehChanged = true; }
+        }
+      }
+      return nextVeh;
     });
     for (const cur of existing) {
       if (!fresh.vehicles.some(fv => fv.id === cur.id)) merged.push(cur);

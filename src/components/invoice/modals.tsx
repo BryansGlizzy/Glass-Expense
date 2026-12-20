@@ -7,7 +7,7 @@ import { reviewChecklist } from '../../invoice/review';
 import { summarizePayments, taxPortion } from '../../invoice/salestax';
 import { todayIso } from '../../invoice/model';
 import { PAYMENT_METHOD_KEYS, type InvoicingSettings } from '../../invoice/settings';
-import { fillEmailTemplate, isPaidInvoice, renderPdf, payInfo } from '../../invoice/render';
+import { extractNoteLinks, fillEmailTemplate, isPaidInvoice, renderPdf, payInfo } from '../../invoice/render';
 import { aiApi, pdfToBase64, sendInvoiceMail } from '../../invoice/client';
 import { buildBrief, buildDraftMessages, parseDraft, applyDraft } from '../../invoice/aiDraft';
 import { profileFor } from '../../invoice/aiSettings';
@@ -64,9 +64,13 @@ export function RecordPaymentModal({ invoice, settings, onRecord, onClose }: { i
 export function SendInvoiceModal({ invoice, settings, onSent, onClose, preparePdf }: { invoice: Invoice; settings: InvoicingSettings; onSent: (to: string) => void; onClose: () => void; preparePdf?: () => Promise<{ bytes: Uint8Array; filename: string }> }) {
   const [to, setTo] = useState(invoice.customer.email);
   const [subject, setSubject] = useState(() => fillEmailTemplate(settings.email.subject, invoice, settings));
-  const [body, setBody] = useState(() => fillEmailTemplate(settings.email.body, invoice, settings));
+  const [body, setBody] = useState(() => fillEmailTemplate(settings.email.body, invoice, settings, { autoIncludeNoteLinks: true }));
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const [fallback, setFallback] = useState(!settings.email.enabled);
   const links = payInfo(invoice, settings).options.filter(o => o.url).map(o => ({ label: o.label, url: o.url! }));
+  const pulledNoteLinks = useMemo(
+    () => extractNoteLinks(invoice.notes.customerNotes, links.map(l => l.url)),
+    [invoice.notes.customerNotes, links],
+  );
   const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   async function send() {
     setBusy(true); setErr('');
@@ -83,7 +87,11 @@ export function SendInvoiceModal({ invoice, settings, onSent, onClose, preparePd
       <div className="space-y-3">
         <Field label="To"><TextIn type="email" value={to} onChange={setTo} placeholder="customer@example.com" /></Field>
         <Field label="Subject"><TextIn value={subject} onChange={setSubject} /></Field>
-        <Field label="Message" hint={links.length ? `Buttons will be added for: ${links.map(l => l.label).join(', ')}. The PDF is attached.` : 'The PDF is attached.'}><textarea rows={9} className={inputCls} value={body} onChange={e => setBody(e.target.value)} /></Field>
+        <Field label="Message" hint={[
+          links.length ? `Buttons will be added for: ${links.map(l => l.label).join(', ')}.` : '',
+          pulledNoteLinks.length ? `Pulled ${pulledNoteLinks.length} link${pulledNoteLinks.length === 1 ? '' : 's'} from invoice notes.` : '',
+          'The PDF is attached.',
+        ].filter(Boolean).join(' ')}><textarea rows={9} className={inputCls} value={body} onChange={e => setBody(e.target.value)} /></Field>
       </div>
       {err && <div className="mt-3"><Notice tone="error">{err}</Notice></div>}
       <div className="flex flex-wrap justify-end gap-2 mt-4">

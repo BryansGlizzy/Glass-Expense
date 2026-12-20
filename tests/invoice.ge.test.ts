@@ -16,7 +16,7 @@ import { geOf, withGe, addEvent } from '../src/invoice/ge.ts';
 import { createEmptyInvoice, addLaborItem, addPartItem } from '../src/invoice/model.ts';
 import { calculateTotals } from '../src/invoice/totals.ts';
 import { normalizeInvoice } from '../src/invoice/normalize.ts';
-import { fillEmailTemplate, payInfo, renderPdf, renderSheet } from '../src/invoice/render.ts';
+import { extractNoteLinks, fillEmailTemplate, PAID_INVOICE_EMAIL_NOTE, payInfo, renderPdf, renderSheet } from '../src/invoice/render.ts';
 import { buildBrief, buildDraftMessages, parseDraft, applyDraft, verifyAiLines, medianBilledHours, DraftError } from '../src/invoice/aiDraft.ts';
 import { mergeResearch } from '../src/invoice/research.ts';
 import { jobBadge, attentionItems } from '../src/invoice/attention.ts';
@@ -394,11 +394,59 @@ await t('paid invoice renders as a Receipt with no payment links in sheet, PDF, 
   const subj = fillEmailTemplate('{{docTitle}} {{invoice.number}} from {{shop.name}}', paid, s);
   const body = fillEmailTemplate('Total: {{total}}\n\n{{payOptions}}', paid, s);
   assert.equal(subj, 'Receipt T-A00001 from Shop');
-  assert.equal(body, 'Total: $110.00');
+  assert.equal(body, `Total: $110.00\n\n${PAID_INVOICE_EMAIL_NOTE}`);
   const pdf = renderPdf(paid, s, { now: NOW });
   assert.equal(pdf.filename, 'receipt-T-A00001.pdf');
   const pdfStr = Buffer.from(pdf.bytes).toString('latin1');
   assert.ok(pdfStr.includes('(RECEIPT) Tj') && !pdfStr.includes('paypal.me'));
+});
+
+await t('vehicle info (VIN, plate, mileage, YMM) carries over from intake even without a configured detailSet and via refreshFromJob', () => {
+  const s = settings({ shop: { name: 'Future Auto' }, detailSets: [] });
+  const intakeWithVeh = parseStructuredIntake({
+    vehicle: { year: 2019, make: 'Honda', model: 'Civic', engine: '2.0L', vin: '19XFC2F59KE000001' },
+    fields: { license_plate: 'VA-ABC1234', mileage: '84210' },
+  }, NOW);
+  const built = buildNewInvoice({ job: { id: 'j-veh', client_name: 'Alex' }, intake: intakeWithVeh, settings: s, now: NOW }).invoice;
+  assert.equal(built.vehicle.vin, '19XFC2F59KE000001');
+  assert.equal(built.vehicle.licensePlate, 'VA-ABC1234');
+  assert.equal(built.vehicle.mileage, '84210');
+  assert.equal(built.details?.fields.find(f => f.key === 'vin')?.value, '19XFC2F59KE000001');
+  assert.equal(built.details?.fields.find(f => f.key === 'license_plate')?.value, 'VA-ABC1234');
+  assert.equal(built.details?.fields.find(f => f.key === 'mileage')?.value, '84210');
+
+  // Existing draft created before vehicle info was scanned gets vehicle fields populated by refreshFromJob
+  const emptyDraft = buildNewInvoice({ job: { id: 'j-veh', client_name: 'Alex' }, intake: null, settings: s, now: NOW }).invoice;
+  assert.deepEqual(emptyDraft.details?.fields, []);
+  const refreshed = refreshFromJob(emptyDraft, built);
+  assert.ok(refreshed.changed.includes('details.vin') && refreshed.changed.includes('details.license_plate'));
+  assert.equal(refreshed.invoice.details?.fields.find(f => f.key === 'vin')?.value, '19XFC2F59KE000001');
+  assert.equal(refreshed.invoice.details?.fields.find(f => f.key === 'license_plate')?.value, 'VA-ABC1234');
+  assert.equal(refreshed.invoice.vehicle.vin, '19XFC2F59KE000001');
+  assert.equal(refreshed.invoice.vehicle.licensePlate, 'VA-ABC1234');
+});
+
+await t('extractNoteLinks and fillEmailTemplate smart-pull links from invoice customerNotes into email body', () => {
+  const s = settings({ shop: { name: 'Future Auto', phone: '555-0100' } });
+  const notes = 'Replaced front pads.\nParts link: https://www.rockauto.com/en/parts/brake-pad.\nReview us - https://g.page/r/futureauto/review\nDuplicate: https://www.rockauto.com/en/parts/brake-pad';
+  const links = extractNoteLinks(notes);
+  assert.deepEqual(links, [
+    { label: 'Parts link', url: 'https://www.rockauto.com/en/parts/brake-pad' },
+    { label: 'Review us', url: 'https://g.page/r/futureauto/review' },
+  ]);
+
+  const inv = { ...estimate(), customer: { ...estimate().customer, name: 'Jordan' }, notes: { ...estimate().notes, customerNotes: notes } };
+  // Template without {{noteLinks}} still auto-inserts them when autoIncludeNoteLinks is enabled (e.g. SendInvoiceModal body)
+  const legacyTpl = 'Hi {{customer.firstName}},\n\nTotal is {{total}}.\n\nThank you,\n{{shop.name}}';
+  const body = fillEmailTemplate(legacyTpl, inv, s, { autoIncludeNoteLinks: true });
+  assert.ok(body.includes('Links from your notes:'));
+  assert.ok(body.includes('- Parts link: https://www.rockauto.com/en/parts/brake-pad'));
+  assert.ok(body.includes('- Review us: https://g.page/r/futureauto/review'));
+  assert.ok(body.indexOf('Links from your notes:') < body.indexOf('Thank you,'), 'inserted before sign-off');
+
+  // Subject line (autoIncludeNoteLinks omitted) never gets note links injected
+  const subj = fillEmailTemplate('{{docTitle}} {{invoice.number}}', inv, s);
+  assert.equal(subj, 'Estimate T-A00001');
 });
 
 await t('renderPdf embeds optional job photos as /Im2 XObjects with JOB PHOTOS heading', () => {

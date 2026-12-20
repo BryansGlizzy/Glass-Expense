@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Plus, Save, FolderOpen, Download, Upload, Printer, FileDown, Send, BadgeCheck, DollarSign, RefreshCw, Sparkles, RotateCcw, AlertTriangle, Package as PackageIcon, Camera } from 'lucide-react';
+import { Plus, Save, FolderOpen, Download, Upload, Printer, FileDown, Send, BadgeCheck, DollarSign, RefreshCw, Sparkles, RotateCcw, AlertTriangle, Package as PackageIcon, Camera, Trash2, Loader2 } from 'lucide-react';
 import type { Invoice } from '../../invoice/types';
 import { calculateTotals } from '../../invoice/totals';
 import { formatCurrency } from '../../invoice/format';
@@ -18,10 +18,11 @@ import { effectiveRates, defaultSettings, type InvoicingSettings } from '../../i
 import { medianBilledHours, verifyAiLines } from '../../invoice/aiDraft';
 import { renderPdf, renderSheet } from '../../invoice/render';
 import { loadJobPhotos, photoBlobToPdfImage, type LoadedJobPhoto } from '../../invoice/jobPhotos';
+import { deleteJobAttachment, uploadJobAttachment } from '../../e2ee/attachments';
 import { addIncomeEntry, downloadBytes, invoicesApi, jobsApi, packagesApi, settingsApi, type InvoiceRecord } from '../../invoice/client';
 import { deterministicUuid } from '../../e2ee/store';
 import type { JobView } from '../../e2ee/store';
-import { Btn, Notice, StatusBadge } from './ui';
+import { Btn, Notice, StatusBadge, inputCls } from './ui';
 import { InvoiceEditor, NotesCard } from './InvoiceEditor';
 import { InvoiceSheet } from './InvoiceSheet';
 import { HistoryDrawer, PackageBar } from './panels';
@@ -49,6 +50,10 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
   const [modal, setModal] = useState<null | 'history' | 'new' | 'review' | 'pay' | 'send' | 'ai' | 'savepkg'>(null);
   const [jobPhotos, setJobPhotos] = useState<LoadedJobPhoto[]>([]);
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
+  const [photoCategory, setPhotoCategory] = useState('general');
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
   const say = useCallback((m: string) => { setFlash(m); window.setTimeout(() => setFlash(f => (f === m ? '' : f)), 3500); }, []);
@@ -79,7 +84,9 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
       const jbIntake = jb ? resolveJobIntake(jb) : null;
       const auto = autoApplyDetailSet(inv, s ?? settings, [jb?.invoice_number, jb?.invoice_tag], jbIntake);
       if (auto.set) { inv = auto.invoice; autoSet = auto.set.name; }
-      if (jb && !inv.customer.name && !inv.customer.phone && !inv.customer.email && !inv.customer.address) {
+      const isEditableDraft = inv.meta.docType === 'estimate' || inv.meta.status === 'Draft';
+      const missingCustomer = !inv.customer.name && !inv.customer.phone && !inv.customer.email && !inv.customer.address;
+      if (jb && (isEditableDraft || missingCustomer)) {
         const fresh = buildNewInvoice({ job: jb, intake: jbIntake, settings: s ?? settings, docType: inv.meta.docType }).invoice;
         const refreshed = refreshFromJob(inv, fresh);
         if (refreshed.changed.length > 0) { inv = refreshed.invoice; autoFilled = true; }
@@ -90,9 +97,9 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     try { const w = JSON.parse(sessionStorage.getItem(workingKey(c)) || 'null'); if (w && w.saved === base) { inv = w.invoice; restored = true; } } catch { /* ignore */ }
     setCurrent(c); setInvoiceState(inv); setSaved(base); setWarnings([]); setFromWebsite(geOf(inv).origin === 'api-auto' || (inv.ge?.prefill as any)?.rateSource === 'website');
     if (restored) say('Restored your unsaved edits.');
-    else if (autoSet && autoFilled) say(`Filled customer info & applied “${autoSet}” detail fields. Save to keep them.`);
+    else if (autoSet && autoFilled) say(`Synced job details & applied “${autoSet}” fields. Save to keep them.`);
     else if (autoSet) say(`Applied your “${autoSet}” detail fields. Save to keep them.`);
-    else if (autoFilled) say('Filled blank customer fields from the job. Save to keep them.');
+    else if (autoFilled) say('Synced updated job & vehicle info. Save to keep them.');
   }, [settings, jobs, say]);
 
   const startNew = useCallback(async (forJobId: string, docType: 'estimate' | 'invoice' = 'estimate', ctx?: { j: JobView[]; s: InvoicingSettings }) => {
@@ -156,6 +163,60 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     [jobPhotos, selectedPhotoIds],
   );
   const togglePhoto = (id: string) => setSelectedPhotoIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+
+  const handleUploadPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !current?.jobId) return;
+    const imageFiles = Array.from(files).filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif|gif)$/i.test(f.name));
+    if (imageFiles.length === 0) {
+      setError('Please choose image files (JPG, PNG, WebP).');
+      if (photoInputRef.current) photoInputRef.current.value = '';
+      return;
+    }
+    setUploadingPhoto(true);
+    setError('');
+    try {
+      const added: LoadedJobPhoto[] = [];
+      for (const file of imageFiles) {
+        const created = await uploadJobAttachment(current.jobId, file, {
+          category: photoCategory,
+          caption: photoCaption.trim() || undefined,
+        });
+        const blob = new Blob([await file.arrayBuffer()], { type: file.type || 'image/jpeg' });
+        added.push({
+          id: created.id,
+          category: created.category || photoCategory,
+          caption: created.caption || photoCaption.trim(),
+          mime: created.mime || file.type || 'image/jpeg',
+          url: URL.createObjectURL(blob),
+          blob,
+          created_at: created.created_at || new Date().toISOString(),
+        });
+      }
+      setJobPhotos(prev => [...added, ...prev]);
+      setSelectedPhotoIds(prev => [...new Set([...prev, ...added.map(p => p.id)])]);
+      setPhotoCaption('');
+      say(`Added ${added.length} encrypted photo${added.length === 1 ? '' : 's'} to this job & invoice.`);
+    } catch (e: any) {
+      setError(e?.message || 'Could not upload photo.');
+    } finally {
+      setUploadingPhoto(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  };
+
+  const handleDeletePhoto = async (photo: LoadedJobPhoto) => {
+    if (!current?.jobId || !window.confirm('Delete this photo from the job and invoice?')) return;
+    setError('');
+    try {
+      await deleteJobAttachment(current.jobId, photo.id);
+      URL.revokeObjectURL(photo.url);
+      setJobPhotos(prev => prev.filter(p => p.id !== photo.id));
+      setSelectedPhotoIds(prev => prev.filter(id => id !== photo.id));
+      say('Photo deleted.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not delete photo.');
+    }
+  };
 
   // ── actions ───────────────────────────────────────────────────────────────
   const persist = useCallback(async (inv: Invoice, c: Current | null = current): Promise<InvoiceRecord | null> => {
@@ -310,36 +371,102 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
                   <div className="flex items-center justify-between mb-2 no-print"><span className="text-xs font-bold tracking-wide text-gray-400">LIVE PRINTABLE PREVIEW</span></div>
                   <div id="printable-invoice-area"><InvoiceSheet model={sheet.model} payLines={sheet.payLines} paymentBoxes={sheet.paymentBoxes} photos={includedPhotos} /></div>
                 </div>
-                {jobPhotos.length > 0 && (
-                  <div className="no-print rounded-2xl border border-white/10 bg-[#1c172d]/60 p-4 space-y-2.5">
+                {(canEdit || jobPhotos.length > 0) && (
+                  <div className="no-print rounded-2xl border border-white/10 bg-[#1c172d]/60 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                         <Camera className="w-3.5 h-3.5 text-[#7c3bed]" />
                         Job Photos on Document ({includedPhotos.length}/{jobPhotos.length})
                       </span>
-                      <div className="flex gap-1.5">
-                        <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds(jobPhotos.map(p => p.id))}>Include all</Btn>
-                        <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds([])}>None</Btn>
+                      <div className="flex flex-wrap gap-1.5">
+                        {jobPhotos.length > 0 && (
+                          <>
+                            <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds(jobPhotos.map(p => p.id))}>Include all</Btn>
+                            <Btn size="sm" variant="ghost" onClick={() => setSelectedPhotoIds([])}>None</Btn>
+                          </>
+                        )}
+                        {canEdit && (
+                          <>
+                            <Btn size="sm" variant="primary" disabled={uploadingPhoto} onClick={() => photoInputRef.current?.click()}>
+                              {uploadingPhoto ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                              {uploadingPhoto ? 'Uploading…' : 'Add Photo'}
+                            </Btn>
+                            <input
+                              ref={photoInputRef}
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              className="hidden"
+                              onChange={e => handleUploadPhotos(e.target.files)}
+                            />
+                          </>
+                        )}
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                      {jobPhotos.map(p => {
-                        const on = selectedPhotoIds.includes(p.id);
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => togglePhoto(p.id)}
-                            className={`relative rounded-xl overflow-hidden border text-left transition-all ${on ? 'border-[#7c3bed] ring-2 ring-[#7c3bed]/40' : 'border-white/10 opacity-50 hover:opacity-80'}`}
-                          >
-                            <img src={p.url} alt={p.caption || p.category} className="w-full h-16 object-cover bg-black/40" />
-                            <div className="px-1.5 py-1 text-[10px] text-gray-200 truncate bg-black/60">
-                              {p.category.toUpperCase()}{p.caption ? ` · ${p.caption}` : ''}
+                    {canEdit && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <select
+                          aria-label="Photo category"
+                          className={inputCls}
+                          value={photoCategory}
+                          onChange={e => setPhotoCategory(e.target.value)}
+                          disabled={uploadingPhoto}
+                        >
+                          <option value="general">Category: General</option>
+                          <option value="before">Category: Before</option>
+                          <option value="during">Category: During</option>
+                          <option value="after">Category: After</option>
+                          <option value="diagnostic">Category: Diagnostic</option>
+                          <option value="vin">Category: VIN</option>
+                          <option value="plate">Category: Plate</option>
+                        </select>
+                        <input
+                          type="text"
+                          className={`${inputCls} sm:col-span-2`}
+                          placeholder="Optional caption for new photo(s)…"
+                          value={photoCaption}
+                          onChange={e => setPhotoCaption(e.target.value)}
+                          disabled={uploadingPhoto}
+                        />
+                      </div>
+                    )}
+                    {jobPhotos.length === 0 ? (
+                      <p className="text-xs text-gray-400">No photos on this job yet. Click <b className="text-gray-200">Add Photo</b> to encrypt and attach images directly to this invoice &amp; PDF (up to 12).</p>
+                    ) : (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                        {jobPhotos.map(p => {
+                          const on = selectedPhotoIds.includes(p.id);
+                          return (
+                            <div
+                              key={p.id}
+                              className={`relative group rounded-xl overflow-hidden border transition-all ${on ? 'border-[#7c3bed] ring-2 ring-[#7c3bed]/40' : 'border-white/10 opacity-50 hover:opacity-80'}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => togglePhoto(p.id)}
+                                className="w-full text-left block"
+                              >
+                                <img src={p.url} alt={p.caption || p.category} className="w-full h-16 object-cover bg-black/40" />
+                                <div className="px-1.5 py-1 text-[10px] text-gray-200 truncate bg-black/60">
+                                  {p.category.toUpperCase()}{p.caption ? ` · ${p.caption}` : ''}
+                                </div>
+                              </button>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  title="Delete photo"
+                                  aria-label="Delete photo"
+                                  onClick={() => handleDeletePhoto(p)}
+                                  className="absolute top-1 right-1 p-1 rounded-lg bg-black/70 text-gray-300 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="no-print"><NotesCard invoice={invoice} onChange={setInvoice} readOnly={!canEdit} /></div>
