@@ -7,12 +7,22 @@ export interface DecodedBarcode {
   text: string;
 }
 
+export interface LocalOcrResult {
+  generated_text: string;
+  barcodes: DecodedBarcode[];
+  engine: 'barcode' | 'paddleocr' | 'tesseract';
+  durationMs: number;
+  barcodeError?: string;
+  paddleError?: string;
+  tesseractError?: string;
+}
+
 let worker: Tesseract.Worker | null = null;
 let isInitializing = false;
 
 let paddleOcr: any = null;
 let paddleInitPromise: Promise<any> | null = null;
-let zxingReady = false;
+let zxingInitPromise: Promise<any> | null = null;
 
 /** Normalizes a decoded 1D/2D barcode payload to a 17-char VIN if it looks like one (strips leading Code-39 'I' prefix used on some OEM door stickers). */
 export function extractVinFromBarcodeText(raw: string): string {
@@ -26,11 +36,31 @@ export function extractVinFromBarcodeText(raw: string): string {
   return match ? match[0] : '';
 }
 
+async function ensureZxingReady() {
+  const zxing = await import('zxing-wasm/reader');
+  if (!zxingInitPromise) {
+    zxingInitPromise = Promise.resolve(
+      zxing.prepareZXingModule({
+        overrides: {
+          locateFile: (filePath: string, prefix: string) =>
+            filePath.endsWith('.wasm') ? '/vendor/ocr/zxing_reader.wasm' : `${prefix}${filePath}`,
+        },
+        fireImmediately: true,
+      }),
+    ).catch((err) => {
+      zxingInitPromise = null;
+      throw err;
+    });
+  }
+  await zxingInitPromise;
+  return zxing;
+}
+
 /**
  * Scans 1D & 2D barcodes (Code 39, Code 128, QR, DataMatrix, PDF417, etc.) 100% on-device
  * using self-hosted ZXing WASM (`/vendor/ocr/zxing_reader.wasm`), with native `BarcodeDetector` fallback.
  */
-export async function scanBarcodesLocal(input: Blob | File | string): Promise<DecodedBarcode[]> {
+export async function scanBarcodesLocalDetailed(input: Blob | File | string): Promise<{ barcodes: DecodedBarcode[]; error?: string }> {
   let blob: Blob;
   try {
     if (typeof input === 'string') {
@@ -39,8 +69,8 @@ export async function scanBarcodesLocal(input: Blob | File | string): Promise<De
     } else {
       blob = input;
     }
-  } catch {
-    return [];
+  } catch (err: any) {
+    return { barcodes: [], error: err?.message || 'Failed to read image blob' };
   }
 
   const out: DecodedBarcode[] = [];
@@ -54,17 +84,9 @@ export async function scanBarcodesLocal(input: Blob | File | string): Promise<De
     out.push({ format: String(format || 'unknown'), text: t });
   };
 
+  let error: string | undefined;
   try {
-    const zxing = await import('zxing-wasm/reader');
-    if (!zxingReady) {
-      zxing.prepareZXingModule({
-        overrides: {
-          locateFile: (filePath: string, prefix: string) =>
-            filePath.endsWith('.wasm') ? '/vendor/ocr/zxing_reader.wasm' : `${prefix}${filePath}`,
-        },
-      });
-      zxingReady = true;
-    }
+    const zxing = await ensureZxingReady();
     const results = await zxing.readBarcodes(blob, {
       tryHarder: true,
       tryRotate: true,
@@ -74,8 +96,8 @@ export async function scanBarcodesLocal(input: Blob | File | string): Promise<De
     for (const r of results || []) {
       if (r?.text) push(r.format || 'barcode', r.text);
     }
-  } catch {
-    // Fall through to native BarcodeDetector if available
+  } catch (err: any) {
+    error = err?.message ? String(err.message) : String(err || 'ZXing failed');
   }
 
   if (out.length === 0 && typeof window !== 'undefined' && 'BarcodeDetector' in window) {
@@ -94,7 +116,11 @@ export async function scanBarcodesLocal(input: Blob | File | string): Promise<De
     } catch { /* ignore */ }
   }
 
-  return out;
+  return { barcodes: out, ...(error ? { error } : {}) };
+}
+
+export async function scanBarcodesLocal(input: Blob | File | string): Promise<DecodedBarcode[]> {
+  return (await scanBarcodesLocalDetailed(input)).barcodes;
 }
 
 /** Lazily initializes self-hosted PaddleOCR PP-OCRv4 via ONNX Runtime Web (`/vendor/ocr/*`). */
@@ -107,6 +133,7 @@ async function getPaddleOcrPipeline(onProgress?: (info: any) => void) {
     const ort = await import('onnxruntime-web');
     ort.env.wasm.wasmPaths = '/vendor/ocr/ort/';
     ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = false;
 
     const { default: Ocr } = await import('@gutenye/ocr-browser');
     onProgress?.({ status: 'init' });
@@ -116,6 +143,9 @@ async function getPaddleOcrPipeline(onProgress?: (info: any) => void) {
         recognitionPath: '/vendor/ocr/models/ch_PP-OCRv4_rec_infer.onnx',
         dictionaryPath: '/vendor/ocr/models/ppocr_keys_v1.txt',
       },
+      onnxOptions: {
+        executionProviders: ['wasm'],
+      },
     });
     return paddleOcr;
   })().catch((err) => {
@@ -124,6 +154,32 @@ async function getPaddleOcrPipeline(onProgress?: (info: any) => void) {
   });
 
   return paddleInitPromise;
+}
+
+/** Self-test helper for Settings → AI & OCR to verify self-hosted ZXing WASM and PaddleOCR ONNX load on this device. */
+export async function checkLocalOcrEngines(): Promise<{
+  zxing: { ok: boolean; detail: string };
+  paddle: { ok: boolean; detail: string };
+}> {
+  let zxingRes: { ok: boolean; detail: string };
+  try {
+    const t0 = performance.now();
+    await ensureZxingReady();
+    zxingRes = { ok: true, detail: `Ready (${Math.round(performance.now() - t0)} ms)` };
+  } catch (err: any) {
+    zxingRes = { ok: false, detail: err?.message ? String(err.message) : String(err || 'Failed to load ZXing WASM') };
+  }
+
+  let paddleRes: { ok: boolean; detail: string };
+  try {
+    const t0 = performance.now();
+    await getPaddleOcrPipeline();
+    paddleRes = { ok: true, detail: `Ready (${Math.round(performance.now() - t0)} ms)` };
+  } catch (err: any) {
+    paddleRes = { ok: false, detail: err?.message ? String(err.message) : String(err || 'Failed to load PaddleOCR ONNX') };
+  }
+
+  return { zxing: zxingRes, paddle: paddleRes };
 }
 
 /** Creates an inverted + auto-contrasted center-band variant for light-on-dark windshield VINs. Caller must revoke returned URL. */
@@ -224,19 +280,24 @@ export async function runLocalOcr(
   _modelId?: string,
   onProgress?: (info: any) => void,
   opts: { target?: LocalOcrTarget; scanBarcodes?: boolean } = {},
-): Promise<{ generated_text: string; barcodes?: DecodedBarcode[]; engine?: 'barcode' | 'paddleocr' | 'tesseract' }> {
+): Promise<LocalOcrResult> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const elapsed = () => Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
   const target = opts.target ?? 'any';
 
   // 1. Fast 1D/2D barcode scan first (instant 100% accuracy on door-jamb VIN barcodes & QR codes)
   let barcodes: DecodedBarcode[] = [];
+  let barcodeError: string | undefined;
   if (opts.scanBarcodes !== false) {
-    barcodes = await scanBarcodesLocal(imageUrl);
+    const bc = await scanBarcodesLocalDetailed(imageUrl);
+    barcodes = bc.barcodes;
+    barcodeError = bc.error;
     if (target === 'vin' && barcodes.length > 0) {
       for (const b of barcodes) {
         const vin = extractVinFromBarcodeText(b.text);
         if (vin) {
           onProgress?.({ status: 'process', progress: 100 });
-          return { generated_text: `VIN: ${vin}`, barcodes, engine: 'barcode' };
+          return { generated_text: `VIN: ${vin}`, barcodes, engine: 'barcode', durationMs: elapsed() };
         }
       }
     }
@@ -247,6 +308,7 @@ export async function runLocalOcr(
     : '';
 
   // 2. Primary on-device neural scene-text OCR: PaddleOCR PP-OCRv4 (handles plates, rotated stickers, receipts, W-2s)
+  let paddleError: string | undefined;
   try {
     const ocr = await getPaddleOcrPipeline(onProgress);
     onProgress?.({ status: 'process', progress: 35 });
@@ -278,20 +340,38 @@ export async function runLocalOcr(
       generated_text: `${barcodePrefix}${lines.join('\n')}`.trim(),
       barcodes,
       engine: 'paddleocr',
+      durationMs: elapsed(),
+      ...(barcodeError ? { barcodeError } : {}),
     };
-  } catch (err) {
+  } catch (err: any) {
+    paddleError = err?.message ? String(err.message) : String(err || 'PaddleOCR failed');
     console.warn('[ocr] PaddleOCR unavailable, falling back to Tesseract.js:', err);
   }
 
   // 3. Fallback: self-hosted Tesseract.js
-  const tesseractWorker = await getOcrPipeline(onProgress);
-  if (!tesseractWorker) throw new Error('Failed to initialize local OCR engine.');
-  const { data } = await tesseractWorker.recognize(imageUrl);
-  return {
-    generated_text: `${barcodePrefix}${data.text || ''}`.trim(),
-    barcodes,
-    engine: 'tesseract',
-  };
+  try {
+    const tesseractWorker = await getOcrPipeline(onProgress);
+    if (!tesseractWorker) throw new Error('Failed to initialize local OCR engine.');
+    const { data } = await tesseractWorker.recognize(imageUrl);
+    return {
+      generated_text: `${barcodePrefix}${data.text || ''}`.trim(),
+      barcodes,
+      engine: 'tesseract',
+      durationMs: elapsed(),
+      ...(barcodeError ? { barcodeError } : {}),
+      ...(paddleError ? { paddleError } : {}),
+    };
+  } catch (err: any) {
+    return {
+      generated_text: barcodePrefix.trim(),
+      barcodes,
+      engine: 'tesseract',
+      durationMs: elapsed(),
+      ...(barcodeError ? { barcodeError } : {}),
+      ...(paddleError ? { paddleError } : {}),
+      tesseractError: err?.message ? String(err.message) : String(err || 'Tesseract failed'),
+    };
+  }
 }
 
 export function parseW2TextLocally(rawText: string) {

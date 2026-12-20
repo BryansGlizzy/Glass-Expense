@@ -719,6 +719,29 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         }
       },
 
+      async ocrLocalDetailed(file: File | Blob, opts?: { target?: 'vin' | 'plate' | 'odometer' | 'any'; scanBarcodes?: boolean }) {
+        need('ai:vision');
+        const { runLocalOcr } = await import('../utils/ocr');
+        const url = URL.createObjectURL(file);
+        try {
+          const res = await runLocalOcr(url, 'paddleocr', undefined, {
+            target: opts?.target ?? 'any',
+            scanBarcodes: opts?.scanBarcodes ?? true,
+          });
+          return {
+            text: res.generated_text,
+            engine: res.engine,
+            durationMs: res.durationMs,
+            barcodes: res.barcodes,
+            ...(res.barcodeError ? { barcodeError: res.barcodeError } : {}),
+            ...(res.paddleError ? { paddleError: res.paddleError } : {}),
+            ...(res.tesseractError ? { tesseractError: res.tesseractError } : {}),
+          };
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      },
+
       async scanBarcodes(file: File | Blob) {
         need('ai:vision');
         const { scanBarcodesLocal } = await import('../utils/ocr');

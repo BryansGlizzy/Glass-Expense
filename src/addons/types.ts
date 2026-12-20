@@ -248,6 +248,15 @@ export interface GeAddonSdk {
     getSettings: () => Promise<{ configured?: boolean; api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;
     vision: (input: { image: File | Blob; prompt: string; json?: boolean }) => Promise<{ content: string }>;
     ocrTextLocal: (file: File | Blob, opts?: { target?: 'vin' | 'plate' | 'odometer' | 'any'; scanBarcodes?: boolean }) => Promise<string>;
+    ocrLocalDetailed?: (file: File | Blob, opts?: { target?: 'vin' | 'plate' | 'odometer' | 'any'; scanBarcodes?: boolean }) => Promise<{
+      text: string;
+      engine: 'barcode' | 'paddleocr' | 'tesseract';
+      durationMs: number;
+      barcodes: Array<{ format: string; text: string }>;
+      barcodeError?: string;
+      paddleError?: string;
+      tesseractError?: string;
+    }>;
     scanBarcodes?: (file: File | Blob) => Promise<Array<{ format: string; text: string }>>;
   };
   tax: {

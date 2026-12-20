@@ -187,6 +187,8 @@ export default function Settings() {
   const [aiModel, setAiModel] = useState('gpt-4o-mini');
   const [aiTagGeneration, setAiTagGeneration] = useState(false);
   const [useOnDeviceAi, setUseOnDeviceAi] = useState(false);
+  const [checkingOcrEngines, setCheckingOcrEngines] = useState(false);
+  const [ocrEngineCheck, setOcrEngineCheck] = useState<{ zxing: { ok: boolean; detail: string }; paddle: { ok: boolean; detail: string } } | null>(null);
   const [onDeviceAiModel, setOnDeviceAiModel] = useState('Xenova/donut-base-finetuned-cord-v2');
   const [isSavingAi, setIsSavingAi] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -1176,8 +1178,8 @@ export default function Settings() {
                   <div className="p-4 bg-black/20 border border-white/5 rounded-2xl space-y-4">
                     <div className="flex items-center justify-between cursor-pointer" onClick={() => setUseOnDeviceAi(!useOnDeviceAi)}>
                       <div>
-                        <h3 className="text-white font-medium">Use On-Device Local OCR</h3>
-                        <p className="text-sm text-gray-400">Process images locally on your device GPU using WebGPU. 100% private. Bypasses the backend API.</p>
+                        <h3 className="text-white font-medium">Use On-Device Local OCR &amp; Barcode</h3>
+                        <p className="text-sm text-gray-400">Runs ZXing Barcode + PaddleOCR PP-OCRv4 (ONNX) locally in your browser with Tesseract fallback. 100% private &amp; offline.</p>
                       </div>
                       <div className={`w-12 h-6 rounded-full transition-colors ${useOnDeviceAi ? 'bg-purple-500' : 'bg-gray-600'} relative`}>
                         <div className={`w-4 h-4 bg-white rounded-full absolute top-1 transition-all ${useOnDeviceAi ? 'left-7' : 'left-1'}`}></div>
@@ -1185,15 +1187,46 @@ export default function Settings() {
                     </div>
 
                     {useOnDeviceAi && (
-                      <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl">
-                        <div className="flex items-center gap-3">
-                          <BrainCircuit className="w-5 h-5 text-emerald-400" />
-                          <div>
-                            <h4 className="text-white font-medium">Tesseract.js OCR Engine Active</h4>
-                            <p className="text-sm text-gray-400">Offline WebAssembly OCR. No data is sent to the cloud.</p>
-                            <input type="hidden" value="tesseract" onChange={() => setOnDeviceAiModel('tesseract')} />
+                      <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <BrainCircuit className="w-5 h-5 text-emerald-400 shrink-0" />
+                            <div>
+                              <h4 className="text-white font-medium">On-Device OCR &amp; Barcode Engine Active</h4>
+                              <p className="text-sm text-gray-400">Priority: ZXing Barcode → PaddleOCR PP-OCRv4 (ONNX) → Tesseract.js fallback. No data leaves your device.</p>
+                              <input type="hidden" value="paddleocr" onChange={() => setOnDeviceAiModel('tesseract')} />
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            disabled={checkingOcrEngines}
+                            onClick={async () => {
+                              setCheckingOcrEngines(true);
+                              try {
+                                const { checkLocalOcrEngines } = await import('../utils/ocr');
+                                setOcrEngineCheck(await checkLocalOcrEngines());
+                              } catch (err: any) {
+                                const msg = err?.message || String(err);
+                                setOcrEngineCheck({ zxing: { ok: false, detail: msg }, paddle: { ok: false, detail: msg } });
+                              } finally {
+                                setCheckingOcrEngines(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 disabled:opacity-50"
+                          >
+                            {checkingOcrEngines ? 'Testing WASM…' : 'Test Engines'}
+                          </button>
                         </div>
+                        {ocrEngineCheck && (
+                          <div className="text-xs space-y-1 pt-2 border-t border-emerald-500/20 font-mono">
+                            <div className={ocrEngineCheck.zxing.ok ? 'text-emerald-300' : 'text-red-300'}>
+                              {ocrEngineCheck.zxing.ok ? '✓' : '✗'} ZXing Barcode: {ocrEngineCheck.zxing.detail}
+                            </div>
+                            <div className={ocrEngineCheck.paddle.ok ? 'text-emerald-300' : 'text-amber-300'}>
+                              {ocrEngineCheck.paddle.ok ? '✓' : '✗'} PaddleOCR ONNX: {ocrEngineCheck.paddle.detail}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

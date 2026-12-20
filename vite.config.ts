@@ -75,10 +75,10 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/vendor\//, /^\/addons\//, /^\/apps\//, /manifest\.webmanifest$/],
           // Suppress source map warnings in production
           sourcemap: false,
-          // Cache the app shell and static assets (the large OCR assets are cached on first use instead)
+          // Cache the app shell and static assets (large OCR/ONNX chunks are cached on first use instead so iOS PWA updates stay fast)
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['vendor/**'],
-          maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
+          globIgnores: ['vendor/**', 'assets/build-*.js'],
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
             // Self-hosted OCR & barcode assets: cache on first use so on-device OCR keeps working offline.
             {

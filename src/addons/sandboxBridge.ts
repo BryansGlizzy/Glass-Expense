@@ -142,6 +142,7 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
           getSettings: () => rpc('ai.getSettings'),
           vision: async (input) => rpc('ai.vision', [{ ...input, image: await packBlob(input.image) }]),
           ocrTextLocal: async (file, opts) => rpc('ai.ocrTextLocal', [await packBlob(file), opts ?? null]),
+          ocrLocalDetailed: async (file, opts) => rpc('ai.ocrLocalDetailed', [await packBlob(file), opts ?? null]),
           scanBarcodes: async (file) => rpc('ai.scanBarcodes', [await packBlob(file)]),
         },
         tax: {
@@ -305,6 +306,14 @@ export function attachSandboxHostBridge(params: {
         if (!file) throw new Error('Valid image is required for local OCR');
         const opts = args[1] && typeof args[1] === 'object' ? args[1] : undefined;
         return { result: await sdk.ai.ocrTextLocal(file, opts) };
+      }
+      case 'ai.ocrLocalDetailed': {
+        const file = unpackBlob(args[0]);
+        if (!file) throw new Error('Valid image is required for local OCR');
+        const opts = args[1] && typeof args[1] === 'object' ? args[1] : undefined;
+        if (sdk.ai.ocrLocalDetailed) return { result: await sdk.ai.ocrLocalDetailed(file, opts) };
+        const text = await sdk.ai.ocrTextLocal(file, opts);
+        return { result: { text, engine: 'tesseract', durationMs: 0, barcodes: [] } };
       }
       case 'ai.scanBarcodes': {
         const file = unpackBlob(args[0]);
