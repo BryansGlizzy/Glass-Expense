@@ -1,27 +1,13 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
-
-// js-clipper (used by @gutenye/ocr-common for DBNet polygon unclipping) contains a Latin-1 byte in a comment;
-// decode it as Latin-1 so Rolldown/Vite 8 reads valid UTF-8.
-const latin1ClipperPlugin = (): Plugin => ({
-  name: 'latin1-js-clipper',
-  load(id) {
-    if (id.endsWith('js-clipper/clipper.js')) {
-      return fs.readFileSync(id, 'latin1');
-    }
-    return null;
-  },
-});
 
 export default defineConfig(() => {
   return {
     plugins: [
-      latin1ClipperPlugin(),
       react(),
       tailwindcss(),
       nodePolyfills(),

@@ -123,30 +123,16 @@ export async function scanBarcodesLocal(input: Blob | File | string): Promise<De
   return (await scanBarcodesLocalDetailed(input)).barcodes;
 }
 
-/** Lazily initializes self-hosted PaddleOCR PP-OCRv4 via ONNX Runtime Web (`/vendor/ocr/*`). */
+/** Lazily initializes self-hosted PaddleOCR PP-OCRv4 via ONNX Runtime Web (`/vendor/ocr/*`), zero OpenCV / zero eval. */
 async function getPaddleOcrPipeline(onProgress?: (info: any) => void) {
   if (paddleOcr) return paddleOcr;
   if (paddleInitPromise) return paddleInitPromise;
 
   paddleInitPromise = (async () => {
     onProgress?.({ status: 'downloading', file: 'On-Device Neural OCR (PP-OCRv4)' });
-    const ort = await import('onnxruntime-web');
-    ort.env.wasm.wasmPaths = '/vendor/ocr/ort/';
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
-
-    const { default: Ocr } = await import('@gutenye/ocr-browser');
+    const { createBrowserPaddleOcr } = await import('./paddleBackend');
     onProgress?.({ status: 'init' });
-    paddleOcr = await Ocr.create({
-      models: {
-        detectionPath: '/vendor/ocr/models/ch_PP-OCRv4_det_infer.onnx',
-        recognitionPath: '/vendor/ocr/models/ch_PP-OCRv4_rec_infer.onnx',
-        dictionaryPath: '/vendor/ocr/models/ppocr_keys_v1.txt',
-      },
-      onnxOptions: {
-        executionProviders: ['wasm'],
-      },
-    });
+    paddleOcr = await createBrowserPaddleOcr();
     return paddleOcr;
   })().catch((err) => {
     paddleInitPromise = null;
