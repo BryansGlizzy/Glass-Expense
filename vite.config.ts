@@ -1,13 +1,27 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
+
+// js-clipper (used by @gutenye/ocr-common for DBNet polygon unclipping) contains a Latin-1 byte in a comment;
+// decode it as Latin-1 so Rolldown/Vite 8 reads valid UTF-8.
+const latin1ClipperPlugin = (): Plugin => ({
+  name: 'latin1-js-clipper',
+  load(id) {
+    if (id.endsWith('js-clipper/clipper.js')) {
+      return fs.readFileSync(id, 'latin1');
+    }
+    return null;
+  },
+});
 
 export default defineConfig(() => {
   return {
     plugins: [
+      latin1ClipperPlugin(),
       react(),
       tailwindcss(),
       nodePolyfills(),
@@ -64,15 +78,15 @@ export default defineConfig(() => {
           // Cache the app shell and static assets (the large OCR assets are cached on first use instead)
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           globIgnores: ['vendor/**'],
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
           runtimeCaching: [
-            // Self-hosted OCR assets: cache on first use so on-device OCR keeps working offline.
+            // Self-hosted OCR & barcode assets: cache on first use so on-device OCR keeps working offline.
             {
-              urlPattern: /^\/vendor\/tesseract\//,
+              urlPattern: /^\/vendor\/(tesseract|ocr)\//,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'ocr-assets',
-                expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 },
+                expiration: { maxEntries: 25, maxAgeSeconds: 60 * 60 * 24 * 365 },
                 cacheableResponse: { statuses: [200] },
               },
             },

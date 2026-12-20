@@ -141,7 +141,8 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
         ai: {
           getSettings: () => rpc('ai.getSettings'),
           vision: async (input) => rpc('ai.vision', [{ ...input, image: await packBlob(input.image) }]),
-          ocrTextLocal: async (file) => rpc('ai.ocrTextLocal', [await packBlob(file)]),
+          ocrTextLocal: async (file, opts) => rpc('ai.ocrTextLocal', [await packBlob(file), opts ?? null]),
+          scanBarcodes: async (file) => rpc('ai.scanBarcodes', [await packBlob(file)]),
         },
         tax: {
           setContribution: (taxYear, data) => rpc('tax.setContribution', [taxYear, data]),
@@ -302,7 +303,13 @@ export function attachSandboxHostBridge(params: {
       case 'ai.ocrTextLocal': {
         const file = unpackBlob(args[0]);
         if (!file) throw new Error('Valid image is required for local OCR');
-        return { result: await sdk.ai.ocrTextLocal(file) };
+        const opts = args[1] && typeof args[1] === 'object' ? args[1] : undefined;
+        return { result: await sdk.ai.ocrTextLocal(file, opts) };
+      }
+      case 'ai.scanBarcodes': {
+        const file = unpackBlob(args[0]);
+        if (!file) throw new Error('Valid image is required for barcode scanning');
+        return { result: sdk.ai.scanBarcodes ? await sdk.ai.scanBarcodes(file) : [] };
       }
       case 'tax.setContribution': return { result: await sdk.tax.setContribution(args[0], args[1]) };
       case 'location.getCurrentPosition': return { result: await sdk.location.getCurrentPosition(args[0]) };

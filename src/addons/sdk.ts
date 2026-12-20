@@ -704,18 +704,25 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         });
       },
 
-      async ocrTextLocal(file: File | Blob) {
+      async ocrTextLocal(file: File | Blob, opts?: { target?: 'vin' | 'plate' | 'odometer' | 'any'; scanBarcodes?: boolean }) {
         need('ai:vision');
-        const { getOcrPipeline } = await import('../utils/ocr');
-        const worker = await getOcrPipeline();
-        if (!worker) throw new Error('Failed to initialize local Tesseract OCR worker.');
+        const { runLocalOcr } = await import('../utils/ocr');
         const url = URL.createObjectURL(file);
         try {
-          const res = await worker.recognize(url);
-          return res?.data?.text || '';
+          const res = await runLocalOcr(url, 'paddleocr', undefined, {
+            target: opts?.target ?? 'any',
+            scanBarcodes: opts?.scanBarcodes ?? true,
+          });
+          return res?.generated_text || '';
         } finally {
           URL.revokeObjectURL(url);
         }
+      },
+
+      async scanBarcodes(file: File | Blob) {
+        need('ai:vision');
+        const { scanBarcodesLocal } = await import('../utils/ocr');
+        return scanBarcodesLocal(file);
       },
     },
 

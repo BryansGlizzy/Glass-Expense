@@ -1,7 +1,187 @@
 import Tesseract from 'tesseract.js';
 
+export type LocalOcrTarget = 'vin' | 'plate' | 'odometer' | 'any';
+
+export interface DecodedBarcode {
+  format: string;
+  text: string;
+}
+
 let worker: Tesseract.Worker | null = null;
 let isInitializing = false;
+
+let paddleOcr: any = null;
+let paddleInitPromise: Promise<any> | null = null;
+let zxingReady = false;
+
+/** Normalizes a decoded 1D/2D barcode payload to a 17-char VIN if it looks like one (strips leading Code-39 'I' prefix used on some OEM door stickers). */
+export function extractVinFromBarcodeText(raw: string): string {
+  const clean = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length === 18 && clean.startsWith('I')) {
+    const sliced = clean.slice(1);
+    if (/^[A-HJ-NPR-Z0-9]{17}$/.test(sliced)) return sliced;
+  }
+  if (/^[A-HJ-NPR-Z0-9]{17}$/.test(clean)) return clean;
+  const match = clean.match(/[A-HJ-NPR-Z0-9]{17}/);
+  return match ? match[0] : '';
+}
+
+/**
+ * Scans 1D & 2D barcodes (Code 39, Code 128, QR, DataMatrix, PDF417, etc.) 100% on-device
+ * using self-hosted ZXing WASM (`/vendor/ocr/zxing_reader.wasm`), with native `BarcodeDetector` fallback.
+ */
+export async function scanBarcodesLocal(input: Blob | File | string): Promise<DecodedBarcode[]> {
+  let blob: Blob;
+  try {
+    if (typeof input === 'string') {
+      const res = await fetch(input);
+      blob = await res.blob();
+    } else {
+      blob = input;
+    }
+  } catch {
+    return [];
+  }
+
+  const out: DecodedBarcode[] = [];
+  const seen = new Set<string>();
+  const push = (format: string, text: string) => {
+    const t = String(text || '').trim();
+    if (!t) return;
+    const key = `${format}:${t}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ format: String(format || 'unknown'), text: t });
+  };
+
+  try {
+    const zxing = await import('zxing-wasm/reader');
+    if (!zxingReady) {
+      zxing.prepareZXingModule({
+        overrides: {
+          locateFile: (filePath: string, prefix: string) =>
+            filePath.endsWith('.wasm') ? '/vendor/ocr/zxing_reader.wasm' : `${prefix}${filePath}`,
+        },
+      });
+      zxingReady = true;
+    }
+    const results = await zxing.readBarcodes(blob, {
+      tryHarder: true,
+      tryRotate: true,
+      tryInvert: true,
+      formats: ['Code39', 'Code128', 'DataMatrix', 'QRCode', 'PDF417', 'EAN-13', 'UPC-A'],
+    });
+    for (const r of results || []) {
+      if (r?.text) push(r.format || 'barcode', r.text);
+    }
+  } catch {
+    // Fall through to native BarcodeDetector if available
+  }
+
+  if (out.length === 0 && typeof window !== 'undefined' && 'BarcodeDetector' in window) {
+    try {
+      const Detector = (window as any).BarcodeDetector;
+      const detector = new Detector({ formats: ['code_39', 'code_128', 'qr_code', 'data_matrix', 'pdf417'] });
+      const bmp = await createImageBitmap(blob);
+      try {
+        const detected = await detector.detect(bmp);
+        for (const d of detected || []) {
+          if (d?.rawValue) push(d.format || 'barcode', d.rawValue);
+        }
+      } finally {
+        bmp.close();
+      }
+    } catch { /* ignore */ }
+  }
+
+  return out;
+}
+
+/** Lazily initializes self-hosted PaddleOCR PP-OCRv4 via ONNX Runtime Web (`/vendor/ocr/*`). */
+async function getPaddleOcrPipeline(onProgress?: (info: any) => void) {
+  if (paddleOcr) return paddleOcr;
+  if (paddleInitPromise) return paddleInitPromise;
+
+  paddleInitPromise = (async () => {
+    onProgress?.({ status: 'downloading', file: 'On-Device Neural OCR (PP-OCRv4)' });
+    const ort = await import('onnxruntime-web');
+    ort.env.wasm.wasmPaths = '/vendor/ocr/ort/';
+    ort.env.wasm.numThreads = 1;
+
+    const { default: Ocr } = await import('@gutenye/ocr-browser');
+    onProgress?.({ status: 'init' });
+    paddleOcr = await Ocr.create({
+      models: {
+        detectionPath: '/vendor/ocr/models/ch_PP-OCRv4_det_infer.onnx',
+        recognitionPath: '/vendor/ocr/models/ch_PP-OCRv4_rec_infer.onnx',
+        dictionaryPath: '/vendor/ocr/models/ppocr_keys_v1.txt',
+      },
+    });
+    return paddleOcr;
+  })().catch((err) => {
+    paddleInitPromise = null;
+    throw err;
+  });
+
+  return paddleInitPromise;
+}
+
+/** Creates an inverted + auto-contrasted center-band variant for light-on-dark windshield VINs. Caller must revoke returned URL. */
+async function createInvertedContrastVariantUrl(imageUrl: string): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = imageUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return null;
+
+    const sx = Math.floor(w * 0.12);
+    const sy = Math.floor(h * 0.35);
+    const sw = Math.max(1, Math.floor(w * 0.86));
+    const sh = Math.max(1, Math.floor(h * 0.43));
+    const scale = Math.min(1, 1400 / Math.max(sw, sh));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(sw * scale));
+    canvas.height = Math.max(1, Math.round(sh * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = imgData.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = 255 - d[i];
+      d[i + 1] = 255 - d[i + 1];
+      d[i + 2] = 255 - d[i + 2];
+      const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      hist[lum]++;
+    }
+    const total = canvas.width * canvas.height;
+    let acc = 0, lo = 0, hi = 255;
+    for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= total * 0.02) { lo = i; break; } }
+    acc = 0;
+    for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc >= total * 0.02) { hi = i; break; } }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.max(0, Math.min(255, Math.round(((d[i] - lo) * 255) / span)));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round(((d[i + 1] - lo) * 255) / span)));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round(((d[i + 2] - lo) * 255) / span)));
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    return blob ? URL.createObjectURL(blob) : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function getOcrPipeline(onProgress?: (info: any) => void) {
   if (worker) return worker;
@@ -39,17 +219,79 @@ export async function getOcrPipeline(onProgress?: (info: any) => void) {
   }
 }
 
-export async function runLocalOcr(imageUrl: string, modelId: string, onProgress?: (info: any) => void) {
-  // modelId is ignored now as we exclusively use Tesseract for local vision
-  const tesseractWorker = await getOcrPipeline(onProgress);
-  
-  if (!tesseractWorker) throw new Error("Failed to initialize Tesseract worker.");
+export async function runLocalOcr(
+  imageUrl: string,
+  _modelId?: string,
+  onProgress?: (info: any) => void,
+  opts: { target?: LocalOcrTarget; scanBarcodes?: boolean } = {},
+): Promise<{ generated_text: string; barcodes?: DecodedBarcode[]; engine?: 'barcode' | 'paddleocr' | 'tesseract' }> {
+  const target = opts.target ?? 'any';
 
+  // 1. Fast 1D/2D barcode scan first (instant 100% accuracy on door-jamb VIN barcodes & QR codes)
+  let barcodes: DecodedBarcode[] = [];
+  if (opts.scanBarcodes !== false) {
+    barcodes = await scanBarcodesLocal(imageUrl);
+    if (target === 'vin' && barcodes.length > 0) {
+      for (const b of barcodes) {
+        const vin = extractVinFromBarcodeText(b.text);
+        if (vin) {
+          onProgress?.({ status: 'process', progress: 100 });
+          return { generated_text: `VIN: ${vin}`, barcodes, engine: 'barcode' };
+        }
+      }
+    }
+  }
+
+  const barcodePrefix = barcodes.length > 0
+    ? `${barcodes.map(b => b.text).join('\n')}\n`
+    : '';
+
+  // 2. Primary on-device neural scene-text OCR: PaddleOCR PP-OCRv4 (handles plates, rotated stickers, receipts, W-2s)
+  try {
+    const ocr = await getPaddleOcrPipeline(onProgress);
+    onProgress?.({ status: 'process', progress: 35 });
+    const res = await ocr.detect(imageUrl);
+    const items: Array<{ text?: string; mean?: number }> = Array.isArray(res) ? res : (res?.texts || []);
+    let lines = items.map(it => String(it?.text || '').trim()).filter(Boolean);
+
+    // If scanning a VIN and pass 1 found no 17-char VIN candidate, run an inverted/auto-contrast pass for light-on-dark windshield VINs
+    if (target === 'vin') {
+      const joined = lines.join(' ').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!/[A-Z0-9]{17}/.test(joined)) {
+        onProgress?.({ status: 'process', progress: 70 });
+        const invUrl = await createInvertedContrastVariantUrl(imageUrl);
+        if (invUrl) {
+          try {
+            const invRes = await ocr.detect(invUrl);
+            const invItems: Array<{ text?: string }> = Array.isArray(invRes) ? invRes : (invRes?.texts || []);
+            const invLines = invItems.map(it => String(it?.text || '').trim()).filter(Boolean);
+            lines = [...lines, ...invLines];
+          } finally {
+            URL.revokeObjectURL(invUrl);
+          }
+        }
+      }
+    }
+
+    onProgress?.({ status: 'process', progress: 100 });
+    return {
+      generated_text: `${barcodePrefix}${lines.join('\n')}`.trim(),
+      barcodes,
+      engine: 'paddleocr',
+    };
+  } catch (err) {
+    console.warn('[ocr] PaddleOCR unavailable, falling back to Tesseract.js:', err);
+  }
+
+  // 3. Fallback: self-hosted Tesseract.js
+  const tesseractWorker = await getOcrPipeline(onProgress);
+  if (!tesseractWorker) throw new Error('Failed to initialize local OCR engine.');
   const { data } = await tesseractWorker.recognize(imageUrl);
-  
-  // To keep compatibility with our handleAiScan logic, we wrap the output text
-  // in the same generated_text object format expected.
-  return { generated_text: data.text };
+  return {
+    generated_text: `${barcodePrefix}${data.text || ''}`.trim(),
+    barcodes,
+    engine: 'tesseract',
+  };
 }
 
 export function parseW2TextLocally(rawText: string) {

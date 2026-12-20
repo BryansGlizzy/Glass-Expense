@@ -247,7 +247,8 @@ export interface GeAddonSdk {
   ai: {
     getSettings: () => Promise<{ configured?: boolean; api_key?: string; base_url?: string; model?: string; use_on_device_ai?: boolean } | null>;
     vision: (input: { image: File | Blob; prompt: string; json?: boolean }) => Promise<{ content: string }>;
-    ocrTextLocal: (file: File | Blob) => Promise<string>;
+    ocrTextLocal: (file: File | Blob, opts?: { target?: 'vin' | 'plate' | 'odometer' | 'any'; scanBarcodes?: boolean }) => Promise<string>;
+    scanBarcodes?: (file: File | Blob) => Promise<Array<{ format: string; text: string }>>;
   };
   tax: {
     setContribution: (taxYear: number, data: TaxContribution) => Promise<void>;
