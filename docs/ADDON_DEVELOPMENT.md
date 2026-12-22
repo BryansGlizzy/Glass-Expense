@@ -153,6 +153,11 @@ Restart GlassExpense (`npm run dev` or `npm start`) — it automatically discove
      npm run addon:install -- https://github.com/user/my-addon/releases/download/v1.0.0/my-addon-v1.0.0.tar.gz <optional-sha256>
      ```
 5. **1-Click In-App Updates:** When `repository` (`"owner/repo"`) is set in `ge-addon.json` — or inferred automatically from a GitHub Release install URL — admins can click **Check Updates** in `Settings → Apps & Addons` to query GitHub Releases (`GET /api/v2/addons/updates`) and apply newer releases in one click (`POST /api/v2/addons/:id/update`) with automatic `.sha256` verification and hot reload. (Set `GITHUB_TOKEN` in `.env` if updating from private repos.)
+   - **Release Checklist (Required for Agents & Contributors):** Pushing to `main` alone does **not** publish a new release bundle for 1-click updates. Whenever shipping addon changes (e.g. `GE-Automotive`), always:
+     1. Bump `"version"` in both `ge-addon.json` and `package.json`.
+     2. Run `npm run lint && npm run package:release` locally to confirm the bundle & checksum build cleanly (remove the local `.tar.gz`/`.sha256` before committing).
+     3. Push `main` and push a matching annotated `vX.Y.Z` tag (`git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`) to trigger `.github/workflows/release.yml`.
+     4. Verify the GitHub Actions workflow completes and attaches both `<id>-vX.Y.Z.tar.gz` and `<id>-vX.Y.Z.tar.gz.sha256` to the GitHub Release (`gh run watch` + `gh release view vX.Y.Z --json tagName,assets`).
 
 ---
 
