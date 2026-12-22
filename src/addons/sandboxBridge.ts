@@ -168,7 +168,22 @@ export function buildSandboxSrcDoc(addon: AddonSummary, hostOrigin: string): str
         else entry.reject(new Error(msg.error || 'Addon RPC error'));
         return;
       }
+      if (msg.type === 'ge:safe-area' && msg.insets) {
+        const root = document.documentElement.style;
+        root.setProperty('--ge-safe-top', (msg.insets.top || 0) + 'px');
+        root.setProperty('--ge-safe-bottom', (msg.insets.bottom || 0) + 'px');
+        root.setProperty('--ge-safe-left', (msg.insets.left || 0) + 'px');
+        root.setProperty('--ge-safe-right', (msg.insets.right || 0) + 'px');
+        return;
+      }
       if (msg.type === 'ge:bootstrap') {
+        if (msg.safeArea) {
+          const root = document.documentElement.style;
+          root.setProperty('--ge-safe-top', (msg.safeArea.top || 0) + 'px');
+          root.setProperty('--ge-safe-bottom', (msg.safeArea.bottom || 0) + 'px');
+          root.setProperty('--ge-safe-left', (msg.safeArea.left || 0) + 'px');
+          root.setProperty('--ge-safe-right', (msg.safeArea.right || 0) + 'px');
+        }
         try {
           const sdk = createRpcSdk(msg.sdkMeta);
           const blob = new Blob([msg.code], { type: 'text/javascript' });
@@ -350,11 +365,30 @@ export function attachSandboxHostBridge(params: {
       const addonIconUrl = fallbackAddonIcon
         ? ((await toCachedDataUrl(`${assetBase}/${iconRel}`)) || fallbackAddonIcon)
         : undefined;
+      const readSafeArea = () => {
+        try {
+          const probe = document.createElement('div');
+          probe.style.cssText = 'position:fixed;inset:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);visibility:hidden;pointer-events:none;';
+          document.body.appendChild(probe);
+          const cs = getComputedStyle(probe);
+          const insets = {
+            top: parseFloat(cs.paddingTop) || 0,
+            right: parseFloat(cs.paddingRight) || 0,
+            bottom: parseFloat(cs.paddingBottom) || 0,
+            left: parseFloat(cs.paddingLeft) || 0,
+          };
+          probe.remove();
+          return insets;
+        } catch {
+          return { top: 0, right: 0, bottom: 0, left: 0 };
+        }
+      };
       iframe.contentWindow.postMessage({
         type: 'ge:bootstrap',
         code: bundleCode,
         addon,
         subpath,
+        safeArea: readSafeArea(),
         sdkMeta: {
           addonId: sdk.addonId,
           user: sdk.user,
@@ -402,11 +436,32 @@ export function attachSandboxHostBridge(params: {
     } catch { /* ignore */ }
   };
 
+  const pushSafeArea = () => {
+    try {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;inset:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);visibility:hidden;pointer-events:none;';
+      document.body.appendChild(probe);
+      const cs = getComputedStyle(probe);
+      const insets = {
+        top: parseFloat(cs.paddingTop) || 0,
+        right: parseFloat(cs.paddingRight) || 0,
+        bottom: parseFloat(cs.paddingBottom) || 0,
+        left: parseFloat(cs.paddingLeft) || 0,
+      };
+      probe.remove();
+      iframe.contentWindow?.postMessage({ type: 'ge:safe-area', insets }, '*');
+    } catch { /* ignore */ }
+  };
+
   window.addEventListener('message', onMessage);
+  window.addEventListener('resize', pushSafeArea);
+  window.addEventListener('orientationchange', pushSafeArea);
   iframe.addEventListener('load', pingSandbox);
   pingSandbox();
   return () => {
     window.removeEventListener('message', onMessage);
+    window.removeEventListener('resize', pushSafeArea);
+    window.removeEventListener('orientationchange', pushSafeArea);
     iframe.removeEventListener('load', pingSandbox);
   };
 }

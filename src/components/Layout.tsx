@@ -89,8 +89,14 @@ export default function Layout() {
   }, [token]);
 
   return (
-    <div className="min-h-screen bg-[#121317] text-white font-sans selection:bg-[#7c3bed]/30 overflow-x-hidden">
-      <nav className="sticky top-0 z-30 border-b border-white/5 bg-[#121317]/80 backdrop-blur-xl">
+    <div
+      className="min-h-screen bg-[#121317] text-white font-sans selection:bg-[#7c3bed]/30 overflow-x-hidden"
+      style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+    >
+      <nav
+        className="sticky top-0 z-30 border-b border-white/5 bg-[#121317]/80 backdrop-blur-xl"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             <Link to="/dashboard" className="flex items-center space-x-2 text-xl font-semibold tracking-tight">

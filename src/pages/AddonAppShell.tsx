@@ -32,26 +32,37 @@ export default function AddonAppShell() {
 
   const lookupKey = installToken || addonId;
 
-  // Swap Web App Manifest while mounted so mobile Home Screen installs match this addon.
+  // Swap Web App Manifest & host background while mounted so mobile Home Screen installs and iOS overscroll match this addon.
   useEffect(() => {
-    if (!state.addon?.manifestUrl) return;
+    const addonBg = state.addon?.pwa?.backgroundColor || state.addon?.pwa?.themeColor;
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    if (addonBg) {
+      document.documentElement.style.backgroundColor = addonBg;
+      document.body.style.backgroundColor = addonBg;
+    }
+
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     const prevHref = manifestLink?.getAttribute('href') || null;
     let createdLink: HTMLLinkElement | null = null;
-    const targetHref = state.addon.manifestUrl;
-    if (manifestLink) {
-      manifestLink.setAttribute('href', targetHref);
-    } else {
-      createdLink = document.createElement('link');
-      createdLink.rel = 'manifest';
-      createdLink.href = targetHref;
-      document.head.appendChild(createdLink);
+    const targetHref = state.addon?.manifestUrl;
+    if (targetHref) {
+      if (manifestLink) {
+        manifestLink.setAttribute('href', targetHref);
+      } else {
+        createdLink = document.createElement('link');
+        createdLink.rel = 'manifest';
+        createdLink.href = targetHref;
+        document.head.appendChild(createdLink);
+      }
     }
     return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
       if (manifestLink && prevHref) manifestLink.setAttribute('href', prevHref);
       if (createdLink) createdLink.remove();
     };
-  }, [state.addon?.manifestUrl]);
+  }, [state.addon?.manifestUrl, state.addon?.pwa?.backgroundColor, state.addon?.pwa?.themeColor]);
 
   useEffect(() => {
     let active = true;
@@ -141,17 +152,24 @@ export default function AddonAppShell() {
     );
   }
 
-  // Sandboxed v2 iframe runtime
+  // Sandboxed v2 iframe runtime — stretch full-bleed across iOS standalone PWA safe areas (no bottom black bar)
   if (state.bundleCode) {
+    const addonBg = state.addon.pwa?.backgroundColor || state.addon.pwa?.themeColor || '#e7effb';
     return (
-      <iframe
-        ref={iframeRef}
-        title={state.addon.name}
-        sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
-        allow={iframeAllowAttr(state.addon.permissions)}
-        src={buildSandboxIframeUrl(state.addon)}
-        className="fixed inset-0 w-full h-full border-0"
-      />
+      <div
+        className="fixed inset-0 w-full overflow-hidden"
+        style={{ height: '100lvh', minHeight: '100%', backgroundColor: addonBg }}
+      >
+        <iframe
+          ref={iframeRef}
+          title={state.addon.name}
+          sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
+          allow={iframeAllowAttr(state.addon.permissions)}
+          src={buildSandboxIframeUrl(state.addon)}
+          className="block w-full h-full border-0"
+          style={{ backgroundColor: addonBg }}
+        />
+      </div>
     );
   }
 

@@ -133,9 +133,24 @@ window.addEventListener('message', async (ev) => {
     else entry.reject(new Error(msg.error || 'Addon RPC error'));
     return;
   }
+  if (msg.type === 'ge:safe-area' && msg.insets) {
+    const r = document.documentElement.style;
+    r.setProperty('--ge-safe-top', (msg.insets.top || 0) + 'px');
+    r.setProperty('--ge-safe-bottom', (msg.insets.bottom || 0) + 'px');
+    r.setProperty('--ge-safe-left', (msg.insets.left || 0) + 'px');
+    r.setProperty('--ge-safe-right', (msg.insets.right || 0) + 'px');
+    return;
+  }
   if (msg.type === 'ge:bootstrap') {
     if (bootstrapped) return;
     bootstrapped = true;
+    if (msg.safeArea) {
+      const r = document.documentElement.style;
+      r.setProperty('--ge-safe-top', (msg.safeArea.top || 0) + 'px');
+      r.setProperty('--ge-safe-bottom', (msg.safeArea.bottom || 0) + 'px');
+      r.setProperty('--ge-safe-left', (msg.safeArea.left || 0) + 'px');
+      r.setProperty('--ge-safe-right', (msg.safeArea.right || 0) + 'px');
+    }
     try {
       const sdk = createRpcSdk(msg.sdkMeta);
       const blob = new Blob([msg.code], { type: 'text/javascript' });
