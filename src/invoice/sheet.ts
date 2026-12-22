@@ -1,6 +1,6 @@
 import { asNumber, formatCurrency, roundCurrency } from './format';
 import { geOf } from './ge';
-import { calculateTotals } from './totals';
+import { calculateTotals, unverifiedAiLineIds } from './totals';
 import { isLogoDataUrl } from './logo';
 import { fill, resolveSheetLabels, type DeepPartial, type SheetLabels } from './labels';
 import { statusLabel, type DocType, type Totals } from './types';
@@ -161,13 +161,14 @@ export function buildSheetModel(
     const allLabor = arr(inv.laborItems);
     const allParts = arr(inv.partItems);
     const vehicleIds = new Set(multiVehicles.map((v: any) => String(v?.id || '')));
+    const excludedIds = unverifiedAiLineIds(inv);
     vehicleSections = multiVehicles.map((vObj: any, idx: number) => {
       const vid = String(vObj?.id || `veh-${idx + 1}`);
       const vSummary = [vObj?.year, vObj?.make, vObj?.model].filter(Boolean).join(' ') || `Vehicle ${idx + 1}`;
       const vLaborItems = allLabor.filter(it => String(it?.vehicleId || '') === vid);
       const vPartItems = allParts.filter(it => String(it?.vehicleId || '') === vid);
-      const lSub = roundCurrency(vLaborItems.reduce((sum, item) => sum + lineRound(asNumber(item?.hours) * asNumber(item?.rate)), 0));
-      const pSub = roundCurrency(vPartItems.reduce((sum, item) => sum + lineRound(asNumber(item?.quantity) * asNumber(item?.unitPrice)), 0));
+      const lSub = roundCurrency(vLaborItems.filter(it => !excludedIds.has(String(it?.id ?? ''))).reduce((sum, item) => sum + lineRound(asNumber(item?.hours) * asNumber(item?.rate)), 0));
+      const pSub = roundCurrency(vPartItems.filter(it => !excludedIds.has(String(it?.id ?? ''))).reduce((sum, item) => sum + lineRound(asNumber(item?.quantity) * asNumber(item?.unitPrice)), 0));
       return {
         id: vid,
         index: idx + 1,

@@ -356,7 +356,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
             </div>
 
             {needsVerify && canEdit && (
-              <div className="no-print"><Notice tone="warn"><span className="flex flex-wrap items-center gap-2"><Sparkles className="w-3.5 h-3.5" /><b>AI draft — review each line</b> (marked with a purple edge).{g.ai?.confidence ? ` Confidence: ${g.ai.confidence}.` : ''}{g.ai?.questions?.length ? ` Open questions: ${g.ai.questions.join(' · ')}` : ''}
+              <div className="no-print"><Notice tone="warn"><span className="flex flex-wrap items-center gap-2"><Sparkles className="w-3.5 h-3.5" /><b>AI / agent draft — review each line</b> (marked with a purple edge; excluded from totals until verified).{g.ai?.confidence ? ` Confidence: ${g.ai.confidence}.` : ''}{g.ai?.questions?.length ? ` Open questions: ${g.ai.questions.join(' · ')}` : ''}
                 <Btn size="sm" onClick={() => setInvoice(i => verifyAiLines(i))}>I verified these lines</Btn></span></Notice></div>)}
             {warnings.length > 0 && <div className="no-print"><Notice tone="warn"><span className="flex items-start gap-2"><AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>{warnings.map(w => w.message).join(' ')}</span></span></Notice></div>}
 

@@ -3,7 +3,7 @@ import { ClipboardList, User, Car, Wrench, Package, Settings2, StickyNote, Plus,
 import type { FeeKind, FeeLine, Invoice, InvoiceStatus, InvoiceVehicle, LaborItem, PartItem } from '../../invoice/types';
 import { FEE_KINDS, INVOICE_STATUSES, statusLabel } from '../../invoice/types';
 import { addLaborItem, addPartItem, createId, removeLaborItem, removePartItem, updateLaborItem, updatePartItem } from '../../invoice/model';
-import { calculateTotals } from '../../invoice/totals';
+import { calculateTotals, unverifiedAiLineIds } from '../../invoice/totals';
 import { formatCurrency } from '../../invoice/format';
 import { validateVin } from '../../invoice/vin';
 import { geOf } from '../../invoice/ge';
@@ -129,6 +129,7 @@ function vehicleShortLabel(v: InvoiceVehicle, idx: number): string {
 export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourlyRate, fromWebsite, feeTemplates, labels, detailSets = [], intake = null }: EditorProps) {
   const totals = calculateTotals(inv);
   const aiIds = new Set(geOf(inv).ai?.lineIds ?? []);
+  const excludedAiIds = unverifiedAiLineIds(inv);
   const dis = { disabled: readOnly };
   const money = formatCurrency;
   const docWord = inv.meta.docType === 'estimate' ? 'Estimate' : 'Invoice';
@@ -369,7 +370,14 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
                 <td className="px-2 py-1.5"><TextIn {...dis} placeholder="Technician" value={l.technician} onChange={v => onChange(i => updateLaborItem(i, l.id, { technician: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="0.1" min="0" value={l.hours} onChange={v => onChange(i => updateLaborItem(i, l.id, { hours: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="1" min="0" value={l.rate} onChange={v => onChange(i => updateLaborItem(i, l.id, { rate: v }))} /></td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-gray-200">{money(l.hours * l.rate)}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums text-gray-200">
+                  {excludedAiIds.has(l.id) ? (
+                    <span className="text-violet-300/80" title="AI/agent suggestion — excluded from totals until verified">
+                      <span className="line-through">{money(l.hours * l.rate)}</span>
+                      <span className="block text-[10px] text-violet-300">est. excluded</span>
+                    </span>
+                  ) : money(l.hours * l.rate)}
+                </td>
                 <td className="px-1"><button {...dis} aria-label="Remove service row" className="text-gray-500 hover:text-red-400 p-1" onClick={() => onChange(i => removeLaborItem(i, l.id))}><X className="w-4 h-4" /></button></td>
               </tr>))}</tbody></table></div>
       </Card>
@@ -397,7 +405,14 @@ export function InvoiceEditor({ invoice: inv, onChange, readOnly = false, hourly
                 )}
                 <td className="px-2 py-1.5"><NumIn {...dis} step="1" min="0" value={p.quantity} onChange={v => onChange(i => updatePartItem(i, p.id, { quantity: v }))} /></td>
                 <td className="px-2 py-1.5"><NumIn {...dis} step="0.01" min="0" value={p.unitPrice} onChange={v => onChange(i => updatePartItem(i, p.id, { unitPrice: v }))} /></td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-gray-200">{money(p.quantity * p.unitPrice)}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums text-gray-200">
+                  {excludedAiIds.has(p.id) ? (
+                    <span className="text-violet-300/80" title="AI/agent suggestion — excluded from totals until verified">
+                      <span className="line-through">{money(p.quantity * p.unitPrice)}</span>
+                      <span className="block text-[10px] text-violet-300">est. excluded</span>
+                    </span>
+                  ) : money(p.quantity * p.unitPrice)}
+                </td>
                 <td className="px-1"><button {...dis} aria-label="Remove part row" className="text-gray-500 hover:text-red-400 p-1" onClick={() => onChange(i => removePartItem(i, p.id))}><X className="w-4 h-4" /></button></td>
               </tr>))}</tbody></table></div>
       </Card>

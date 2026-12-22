@@ -23,10 +23,12 @@ import { renderPdf, renderSheet } from '../src/invoice/render.ts';
 import { InvoiceSheet } from '../src/components/invoice/InvoiceSheet.tsx';
 import { vehiclesOfIntake, type JobIntake } from '../src/invoice/intake.ts';
 import { extractFromRawText, sanitizeAiOcrResult } from '../../GE-Automotive/src/lib/ocr.ts';
+import { applyDraft, parseDraft, verifyAiLines } from '../src/invoice/aiDraft.ts';
 import {
   computeBillableHours, createEmptyTimer, formatElapsedClock, getElapsedMs,
   pauseTimer, startTimer, stopTimerForCompletion,
 } from '../../GE-Automotive/src/lib/timer.ts';
+import { computeJobPaymentView, computeLocalWorkTotals } from '../../GE-Automotive/src/lib/workTotals.ts';
 
 let passed = 0;
 const t = async (name: string, fn: () => Promise<void> | void) => {
@@ -284,6 +286,55 @@ await t('5. GE-Automotive persistent job timer accumulates across pause/resume a
   assert.equal(computeBillableHours(23 * 60_000, 0.25), 0.5);   // 0.383h -> 0.5h
   assert.equal(computeBillableHours(55 * 60_000, 0.25), 1.0);   // 0.917h -> 1.0h
   assert.equal(computeBillableHours(45 * 60_000, 0.1), 0.8);    // 0.75h -> 0.8h
+});
+
+await t('6. AI-suggested estimate lines do not inflate totals & GE-Automotive derives Total Due / Expenses from its own fields', () => {
+  const settings = defaultSettings();
+  let est = buildNewInvoice({ job: { id: 'j6', title: 'Brake Service', invoice_number: 'AUTO-A00006' }, settings, docType: 'estimate' }).invoice;
+  const draft = parseDraft('{"summary":"Estimated brake job","confidence":"medium","labor":[{"description":"AI Suggested Pads & Rotors","hours":{"expected":3}}],"parts":[{"description":"Brake Pads","quantity":1}]}', { partsPolicy: 'unknown' });
+  est = applyDraft(est, draft, 80, 'test-model');
+
+  // Unverified AI lines stay visible on the estimate, but do NOT count toward the estimate total
+  assert.equal(est.laborItems.length, 1);
+  assert.equal(calculateTotals(est).laborSubtotal, 0);
+  assert.equal(calculateTotals(est).grandTotal, 0);
+
+  // Actual clocked labor logged from GE-Automotive DOES count toward the estimate total
+  est = applyEstimateItemsToInvoice(est, [
+    { description: 'Actual front pad swap', quantity: 1.25, unitPrice: 80, kind: 'labor' },
+    { description: 'Base Diagnostic & Travel Fee', quantity: 1, unitPrice: 45, kind: 'fee' },
+  ], 'bryan');
+  assert.equal(calculateTotals(est).laborSubtotal, 100);
+  assert.equal(calculateTotals(est).feesTotal, 45);
+  assert.equal(calculateTotals(est).grandTotal, 145);
+
+  // Once the user verifies the AI lines in GlassExpense, all remaining lines count
+  assert.equal(calculateTotals(verifyAiLines(est)).laborSubtotal, 340);
+
+  // GE-Automotive NEVER pulls an unfinalized estimate's total into Payment Status
+  const emptyLocal = computeLocalWorkTotals([], []);
+  const estSummary = {
+    invoiceId: 'inv-1', docType: 'estimate' as const, status: 'Estimate', invoiceNumber: 'AUTO-A00006',
+    grandTotal: 499, paid: 0, balance: 499, fullyPaid: false, payments: [], paymentMethods: [],
+  };
+  const viewBeforeWork = computeJobPaymentView(emptyLocal, estSummary);
+  assert.deepEqual([viewBeforeWork.totalDue, viewBeforeWork.balance, viewBeforeWork.partsExpenseTotal, viewBeforeWork.fromLocalFields], [0, 0, 0, true]);
+
+  // Once technician logs actual labor + parts in GE-Automotive, Total Due & Parts Expense come from GE-Auto's own fields
+  const localWithWork = computeLocalWorkTotals(
+    [{ description: 'Actual front pad swap', hours: 1.25, rate: 80, includeBaseFee: true, baseFee: 45, created_at: '2026-12-22T10:00:00Z' }],
+    [{ name: 'Bosch Pads', quantity: 1, unitCost: 42.5, unitPrice: 65, created_at: '2026-12-22T10:05:00Z' }],
+  );
+  assert.deepEqual(localWithWork, { laborTotal: 100, baseFeeTotal: 45, partsClientTotal: 65, partsCostTotal: 42.5, grandTotal: 210 });
+  const viewWithWork = computeJobPaymentView(localWithWork, estSummary);
+  assert.deepEqual([viewWithWork.totalDue, viewWithWork.balance, viewWithWork.partsExpenseTotal, viewWithWork.fullyPaid, viewWithWork.fromLocalFields], [210, 210, 42.5, false, true]);
+
+  // Recording payment on an Estimate for the actual GE-Auto amount succeeds even if the Estimate draft total is lower
+  const paidEst = recordPayment(est, { id: 'p-actual', method: 'cash', amount: 210, date: '2026-12-22' }, { mode: 'exclude', allowEstimate: true });
+  assert.equal(paidEst.invoice.meta.status, 'Paid');
+  assert.equal(paidEst.invoice.meta.docType, 'estimate');
+  const viewAfterPay = computeJobPaymentView(localWithWork, { ...estSummary, status: 'Paid', paid: 210, balance: 0, fullyPaid: true });
+  assert.deepEqual([viewAfterPay.totalDue, viewAfterPay.paid, viewAfterPay.balance, viewAfterPay.fullyPaid], [210, 210, 0, true]);
 });
 
 console.log(`${passed} automotive + invoicing upgrade checks passed`);

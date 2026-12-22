@@ -9,7 +9,7 @@ import { syncJobToGoogle } from './google-calendar.js';
 import { formatInvoiceNumber, parseInvoiceSequence } from '../src/utils/invoice.ts';
 import { IntakeError, canonicalDescription, parseStructuredIntake, type JobIntake } from '../src/invoice/intake.ts';
 import { normalizeInvoice } from '../src/invoice/normalize.ts';
-import { addEvent, withGe } from '../src/invoice/ge.ts';
+import { addEvent, geOf, withGe } from '../src/invoice/ge.ts';
 import { confirmEstimate, ConfirmError, isFinal } from '../src/invoice/review.ts';
 import type { Invoice } from '../src/invoice/types.ts';
 import {
@@ -389,7 +389,16 @@ export function createEstimate(a: Agent, userId: string, jobId: string, body: an
 
   let inv = normalizeInvoice(body?.invoice ?? {}, { keepGe: false });
   inv = { ...inv, meta: { ...inv.meta, docType: 'estimate', status: inv.meta.status === 'Draft' ? 'Draft' : 'Estimate' } };
-  inv = addEvent(withGe(inv, { origin: 'agent', pending: ['defaults'] }), { by: 'agent', keyId: a.keyId }, 'created');
+  const agentLineIds = [...inv.laborItems.map(l => l.id), ...inv.partItems.map(p => p.id)];
+  inv = addEvent(
+    withGe(inv, {
+      origin: 'agent',
+      pending: ['defaults'],
+      ...(agentLineIds.length > 0 ? { ai: { lineIds: agentLineIds, verified: false } } : {}),
+    }),
+    { by: 'agent', keyId: a.keyId },
+    'created',
+  );
   db.prepare('INSERT INTO invoices (id, job_id, user_id, enc) VALUES (?, ?, ?, ?)').run(id, jobId, userId, sealInvoice(key, jobId, id, inv));
   const row = invRow(id)!;
   touchJob(jobId); io?.to(jobId).emit('invoice_updated', row);
@@ -415,6 +424,19 @@ export function updateEstimate(a: Agent, userId: string, id: string, body: any, 
   if (!body?.invoice || typeof body.invoice !== 'object') throw new ValidationError('invoice is required');
   let next = normalizeInvoice({ ...current, ...body.invoice, meta: { ...current.meta, ...(body.invoice.meta || {}) } }, { keepGe: false });
   next = { ...next, meta: { ...next.meta, docType: 'estimate', status: next.meta.status === 'Draft' ? 'Draft' : 'Estimate' }, ge: current.ge };
+  const prevAi = geOf(current).ai;
+  const trackedIds = new Set(prevAi?.lineIds ?? []);
+  if (Array.isArray(body.invoice.laborItems)) {
+    for (const l of next.laborItems) trackedIds.add(l.id);
+  }
+  if (Array.isArray(body.invoice.partItems)) {
+    for (const p of next.partItems) trackedIds.add(p.id);
+  }
+  const currentLineIds = new Set([...next.laborItems.map(l => l.id), ...next.partItems.map(p => p.id)]);
+  const nextAiIds = [...trackedIds].filter(lineId => currentLineIds.has(lineId));
+  if (nextAiIds.length > 0 && (Array.isArray(body.invoice.laborItems) || Array.isArray(body.invoice.partItems))) {
+    next = withGe(next, { ai: { ...(prevAi ?? {}), lineIds: nextAiIds, verified: false } });
+  }
   next = addEvent(next, { by: 'agent', keyId: a.keyId }, 'edited');
   const r = db.prepare('UPDATE invoices SET enc = ?, rev = rev + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (? IS NULL OR rev = ?)').run(sealInvoice(key, row.job_id, id, next), id, expected ?? null, expected ?? null);
   if (r.changes === 0) return { status: 409, body: { error: 'This invoice was changed elsewhere. Fetch it again and retry.', current: invRow(id) && openInvoice(a, invRow(id)!) ? present(invRow(id)!, openInvoice(a, invRow(id)!)!) : null } };

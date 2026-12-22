@@ -10,13 +10,27 @@ export function feeAmount(f: Pick<FeeLine, 'kind' | 'value' | 'cap'>, labor: num
 }
 
 /**
+ * Line IDs that were submitted by the AI assistant or an external agent on an unverified Estimate.
+ * These suggestions stay visible for review, but are excluded from totals until the user verifies them
+ * (`ge.ai.verified === true`) or finalizes the estimate into an invoice (`meta.docType !== 'estimate'`).
+ */
+export function unverifiedAiLineIds(invoice: unknown): Set<string> {
+  const inv = invoice as any;
+  if (inv?.meta?.docType !== 'estimate') return new Set();
+  const ai = inv?.ge?.ai;
+  if (!ai || ai.verified === true || !Array.isArray(ai.lineIds) || ai.lineIds.length === 0) return new Set();
+  return new Set(ai.lineIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0));
+}
+
+/**
  * The totals engine (one definition of the rounding and the order of operations).
  * Tolerant of missing/garbage input on purpose: it is also used on untrusted JSON before normalization.
  */
 export function calculateTotals(invoice: unknown): Totals {
   const inv = invoice as any;
-  const laborItems: any[] = Array.isArray(inv?.laborItems) ? inv.laborItems : [];
-  const partItems: any[] = Array.isArray(inv?.partItems) ? inv.partItems : [];
+  const excludedIds = unverifiedAiLineIds(inv);
+  const laborItems: any[] = (Array.isArray(inv?.laborItems) ? inv.laborItems : []).filter(item => !excludedIds.has(String(item?.id ?? '')));
+  const partItems: any[] = (Array.isArray(inv?.partItems) ? inv.partItems : []).filter(item => !excludedIds.has(String(item?.id ?? '')));
   const settings: any = inv?.settings || {};
 
   // Layout 2 (opt-in, H6): every line is rounded to the cent first, so the subtotal always equals the sum of the lines shown.

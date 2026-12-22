@@ -320,11 +320,15 @@ await t('AI draft: the brief excludes customer identity; the model is told its i
   assert.deepEqual([wild.confidence, wild.labor.length, wild.labor[0].hours.expected, wild.parts.length, wild.parts[0].quantity], ['low', 1, 40, 30, 1000]);
   for (const bad of ['no json', '[]', '"x"', '']) assert.throws(() => parseDraft(bad, { partsPolicy: 'unknown' }), DraftError);
 });
-await t('AI draft: applying adds labor at YOUR hourly rate (never a model price), unpriced parts, a synopsis, and requires verification', () => {
+await t('AI draft: applying adds labor at YOUR hourly rate (never a model price), unpriced parts, a synopsis, and excludes unverified lines from estimate totals', () => {
   const d = parseDraft('{"summary":"Brake job","confidence":"medium","labor":[{"description":"Front pads","hours":{"expected":1.5}}],"parts":[{"description":"Pads","quantity":2}],"questions":["Which axle?"]}', { partsPolicy: 'own-parts' });
-  const inv = applyDraft(estimate(), d, 55, 'stub-model'); const g = geOf(inv).ai!;
+  const base = estimate();
+  const inv = applyDraft(base, d, 55, 'stub-model'); const g = geOf(inv).ai!;
   assert.deepEqual([inv.laborItems.at(-1)!.rate, inv.laborItems.at(-1)!.hours, inv.partItems.at(-1)!.unitPrice, inv.partItems.at(-1)!.description, g.verified, g.lineIds.length, g.questions], [55, 1.5, 0, 'Pads (customer-supplied)', false, 2, ['Which axle?']]);
   assert.ok(inv.notes.customerNotes.includes('Brake job')); assert.equal(inv.meta.docType, 'estimate');
+  assert.equal(calculateTotals(inv).laborSubtotal, calculateTotals(base).laborSubtotal, 'unverified AI lines do not inflate estimate total');
+  assert.equal(calculateTotals(verifyAiLines(inv)).laborSubtotal, calculateTotals(base).laborSubtotal + 82.5, 'verified AI lines are included in total');
+  assert.equal(calculateTotals(confirmEstimate(inv, { by: 'human' }, 'ok', { now: NOW })).laborSubtotal, calculateTotals(base).laborSubtotal + 82.5, 'finalized invoice includes remaining lines');
   assert.equal(reviewChecklist(inv).find(c => c.id === 'ai')!.ok, false); assert.equal(reviewChecklist(verifyAiLines(inv)).find(c => c.id === 'ai')!.ok, true);
   assert.equal(applyDraft(inv, d, 55).notes.customerNotes.split('Brake job').length - 1, 1, 'synopsis added once');
   const past = [createEmptyInvoice({ meta: { docType: 'invoice' } }, NOW), createEmptyInvoice({ meta: { docType: 'invoice' } }, NOW), createEmptyInvoice({ meta: { docType: 'invoice' } }, NOW)].map((i, k) => addLaborItem(i, { description: 'Brake pads', hours: [1, 2, 4][k], rate: 1 }));

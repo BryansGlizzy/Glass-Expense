@@ -44,14 +44,15 @@ export function recordPayment(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new PaymentError('Enter the payment date.');
   const totals = calculateTotals(invoice);
   const before = summarizePayments(invoice, totals);
-  if (totals.grandTotal > 0 && amount > before.balance + 0.005) throw new PaymentError(`That is more than the balance due (${before.balance.toFixed(2)}).`);
+  const isEstimatePayment = Boolean(opts.allowEstimate && invoice.meta.docType === 'estimate');
+  if (!isEstimatePayment && totals.grandTotal > 0 && amount > before.balance + 0.005) throw new PaymentError(`That is more than the balance due (${before.balance.toFixed(2)}).`);
   if (geOf(invoice).payments.some(p => p.id === input.id)) throw new PaymentError('This payment was already recorded.');
 
   const tax = taxPortion(amount, totals.taxAmount, totals.grandTotal);
   const payment: GePayment = { id: input.id, method: input.method.slice(0, 20), amount, date: input.date, reference: (input.reference || '').slice(0, 200), taxPortion: tax };
   let out = withGe(invoice, { payments: [...geOf(invoice).payments, payment] });
   const after = summarizePayments(out, totals);
-  if (after.fullyPaid || (opts.allowEstimate && totals.grandTotal === 0 && amount > 0)) {
+  if (after.fullyPaid || (isEstimatePayment && amount > 0 && (totals.grandTotal === 0 || after.paid >= totals.grandTotal - 0.005))) {
     out = { ...out, meta: { ...out.meta, status: 'Paid' } };
   }
   out = addEvent(out, { by: 'human' }, 'payment', `${amount.toFixed(2)} ${payment.method}`, opts.now);
