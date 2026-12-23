@@ -152,13 +152,13 @@ export default function AddonAppShell() {
     );
   }
 
-  // Sandboxed v2 iframe runtime — stretch full-bleed across iOS standalone PWA safe areas (no bottom black bar)
+  // Sandboxed v2 iframe runtime — fill the standalone 100vh viewport cleanly without clipping the bottom dock
   if (state.bundleCode) {
     const addonBg = state.addon.pwa?.backgroundColor || state.addon.pwa?.themeColor || '#e7effb';
     return (
       <div
-        className="fixed inset-0 w-full overflow-hidden"
-        style={{ height: '100lvh', minHeight: '100%', backgroundColor: addonBg }}
+        className="fixed inset-0 w-full h-full overflow-hidden"
+        style={{ backgroundColor: addonBg }}
       >
         <iframe
           ref={iframeRef}

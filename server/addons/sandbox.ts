@@ -212,7 +212,7 @@ export function renderSandboxHostPage(opts: { bg?: string; hostOrigins?: string[
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <style>html, body, #root { margin: 0; padding: 0; width: 100%; min-height: 100%; background: ${bg}; } @media (hover: none) and (pointer: coarse) { input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; } }</style>
+  <style>html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; min-height: 100%; background: ${bg}; } @media (hover: none) and (pointer: coarse) { input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; } }</style>
 </head>
 <body>
   <div id="root"></div>
