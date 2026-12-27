@@ -9,10 +9,16 @@ export const PRINT_BRAND = 'GlassExpense - Your Transparent Expense Tracker';
  * The live preview sheet. It only RENDERS the `SheetModel` (src/invoice/sheet.ts), which carries every string and number; all values are
  * placed as React text children, so hostile content (joined jobs, imports, agents) can never become markup. No `dangerouslySetInnerHTML`.
  */
-export interface SheetPhoto { id: string; url: string; caption?: string; category?: string }
+export interface SheetPhoto { id: string; url: string; caption?: string; category?: string; vehicleId?: string; vehicleLabel?: string }
 
 export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos = [] }: { model: SheetModel; payLines?: Array<{ text: string; url?: string }>; paymentBoxes?: string[]; photos?: SheetPhoto[] }) {
   const m = model;
+  const isMultiVehicle = Boolean(m.vehicleSections && m.vehicleSections.length > 1);
+  const vehicleSectionIds = new Set((m.vehicleSections ?? []).map(s => s.id));
+  const hasVehiclePairedPhotos = isMultiVehicle && photos.some(p => Boolean(p.vehicleId && vehicleSectionIds.has(p.vehicleId)));
+  const generalPhotos = isMultiVehicle
+    ? photos.filter(p => !p.vehicleId || !vehicleSectionIds.has(p.vehicleId)).slice(0, 12)
+    : photos.slice(0, 12);
   // Print footer (date/time + app name). The page margins are 0 so the browser adds no URL/title/date of its own; this one is ours. The time is taken
   // when the print dialog opens, so it is the moment of printing.
   const [stamp, setStamp] = useState(() => footerStamp());
@@ -91,6 +97,24 @@ export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos =
                   <span>Vehicle {sec.index} Subtotal:</span>
                   <span className="num">{sec.sectionSubtotal}</span>
                 </div>
+
+                {(() => {
+                  const secPhotos = photos.filter(p => p.vehicleId === sec.id).slice(0, 12);
+                  if (secPhotos.length === 0) return null;
+                  return (
+                    <div className="sh-photos" style={{ marginTop: 8, marginBottom: 14 }}>
+                      <div className="sh-heading">Vehicle {sec.index} Photos</div>
+                      <div className="sh-photo-grid">
+                        {secPhotos.map(p => (
+                          <figure key={p.id} className="sh-photo-card">
+                            <img src={p.url} alt={p.caption || p.category || `Vehicle ${sec.index} photo`} />
+                            <figcaption>{[p.category ? p.category.toUpperCase() : '', p.caption || ''].filter(Boolean).join(' — ') || `Vehicle ${sec.index} Photo`}</figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </React.Fragment>
             ))}
 
@@ -158,11 +182,11 @@ export function InvoiceSheet({ model, payLines = [], paymentBoxes = [], photos =
           <div className="sh-sigs"><div className="sh-sig"><div className="sh-line-sig" /><div className="sh-cap">{m.signature.customerCaption}</div></div><div className="sh-sig d"><div className="sh-line-sig" /><div className="sh-cap">{m.signature.dateCaption}</div></div></div>
         </div>
 
-        {photos.length > 0 && (
+        {generalPhotos.length > 0 && (
           <div className="sh-photos">
-            <div className="sh-heading">Job Photos</div>
+            <div className="sh-heading">{hasVehiclePairedPhotos ? 'General Job Photos' : 'Job Photos'}</div>
             <div className="sh-photo-grid">
-              {photos.slice(0, 12).map(p => (
+              {generalPhotos.map(p => (
                 <figure key={p.id} className="sh-photo-card">
                   <img src={p.url} alt={p.caption || p.category || 'Job photo'} />
                   <figcaption>{[p.category ? p.category.toUpperCase() : '', p.caption || ''].filter(Boolean).join(' — ') || 'Job Photo'}</figcaption>

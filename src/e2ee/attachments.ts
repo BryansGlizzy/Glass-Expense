@@ -14,6 +14,8 @@ export interface AttachmentItem {
   caption: string;
   filename: string;
   taken_at?: string;
+  vehicleId?: string;
+  vehicleLabel?: string;
   created_at: string;
   locked?: boolean;
 }
@@ -24,6 +26,8 @@ async function decryptAttachmentRow(r: any): Promise<AttachmentItem> {
   let caption = '';
   let filename = '';
   let taken_at: string | undefined;
+  let vehicleId: string | undefined;
+  let vehicleLabel: string | undefined;
 
   if (!key) {
     return {
@@ -47,10 +51,14 @@ async function decryptAttachmentRow(r: any): Promise<AttachmentItem> {
   }
   if (r.meta_enc) {
     try {
-      const meta = await C.decryptJson<{ caption?: string; filename?: string; taken_at?: string }>(key, r.meta_enc, C.aad.attachmentMeta(r.job_id, r.id));
+      const meta = await C.decryptJson<{ caption?: string; filename?: string; taken_at?: string; vehicleId?: string; vehicleLabel?: string; extra?: Record<string, any> }>(key, r.meta_enc, C.aad.attachmentMeta(r.job_id, r.id));
       if (typeof meta?.caption === 'string') caption = meta.caption;
       if (typeof meta?.filename === 'string') filename = meta.filename;
       if (typeof meta?.taken_at === 'string') taken_at = meta.taken_at;
+      const vid = typeof meta?.vehicleId === 'string' ? meta.vehicleId.trim() : typeof meta?.extra?.vehicleId === 'string' ? meta.extra.vehicleId.trim() : '';
+      const vLabel = typeof meta?.vehicleLabel === 'string' ? meta.vehicleLabel.trim() : typeof meta?.extra?.vehicleLabel === 'string' ? meta.extra.vehicleLabel.trim() : '';
+      if (vid) vehicleId = vid;
+      if (vLabel) vehicleLabel = vLabel;
     } catch { /* default */ }
   }
 
@@ -66,6 +74,8 @@ async function decryptAttachmentRow(r: any): Promise<AttachmentItem> {
     caption,
     filename,
     taken_at,
+    ...(vehicleId ? { vehicleId } : {}),
+    ...(vehicleLabel ? { vehicleLabel } : {}),
     created_at: r.created_at,
   };
 }
@@ -104,17 +114,21 @@ export async function decryptAttachmentUrl(item: AttachmentItem): Promise<{ url:
 export async function uploadJobAttachment(
   jobId: string,
   file: File,
-  opts: { category?: string; caption?: string } = {},
+  opts: { category?: string; caption?: string; vehicleId?: string; vehicleLabel?: string } = {},
 ): Promise<AttachmentItem> {
   const key = await requireJobKey(jobId);
   const id = uuid();
   const rawBytes = new Uint8Array(await file.arrayBuffer());
   const sealed = await C.seal(await C.cachedAesKey(key), rawBytes);
   const mime = file.type || 'image/jpeg';
+  const vehicleId = opts.vehicleId?.trim().slice(0, 64) || undefined;
+  const vehicleLabel = opts.vehicleLabel?.trim().slice(0, 120) || undefined;
   const meta = {
     caption: opts.caption?.trim() || undefined,
     filename: file.name || 'attachment.jpg',
     taken_at: new Date().toISOString(),
+    ...(vehicleId ? { vehicleId } : {}),
+    ...(vehicleLabel ? { vehicleLabel } : {}),
   };
 
   const form = new FormData();

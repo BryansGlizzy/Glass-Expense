@@ -515,10 +515,22 @@ export function createAddonSdk(addonId: string, opts: CreateAddonSdkOptions = {}
         const aes = await C.cachedAesKey(key);
         const sealed = await C.seal(aes, rawBytes);
         const mime = (file as File).type || 'image/jpeg';
+        const vehicleId = typeof optsArg.vehicleId === 'string' && optsArg.vehicleId.trim()
+          ? optsArg.vehicleId.trim().slice(0, 64)
+          : typeof optsArg.extra?.vehicleId === 'string' && optsArg.extra.vehicleId.trim()
+            ? optsArg.extra.vehicleId.trim().slice(0, 64)
+            : undefined;
+        const vehicleLabel = typeof optsArg.vehicleLabel === 'string' && optsArg.vehicleLabel.trim()
+          ? optsArg.vehicleLabel.trim().slice(0, 120)
+          : typeof optsArg.extra?.vehicleLabel === 'string' && optsArg.extra.vehicleLabel.trim()
+            ? optsArg.extra.vehicleLabel.trim().slice(0, 120)
+            : undefined;
         const meta: JobAttachmentMeta = {
           caption: optsArg.caption,
           filename: optsArg.filename || (file as File).name || 'photo.jpg',
           taken_at: new Date().toISOString(),
+          ...(vehicleId ? { vehicleId } : {}),
+          ...(vehicleLabel ? { vehicleLabel } : {}),
           ...(optsArg.extra ? { extra: optsArg.extra } : {}),
         };
         const form = new FormData();

@@ -43,7 +43,7 @@ export function footerStamp(now: Date = new Date()): string {
 export function renderPdf(
   rawInvoice: Invoice,
   s: InvoicingSettings,
-  opts: { now?: Date; photos?: Array<{ caption?: string; category?: string; image: NonNullable<ReturnType<typeof decodeLogo>> }> } = {},
+  opts: { now?: Date; photos?: Array<{ caption?: string; category?: string; vehicleId?: string; vehicleLabel?: string; image: NonNullable<ReturnType<typeof decodeLogo>> }> } = {},
 ): { bytes: Uint8Array; filename: string } {
   const invoice = withShop(rawInvoice, s);
   const { model, payLines, paymentBoxes } = renderSheet(rawInvoice, s);

@@ -10,6 +10,8 @@ export interface LoadedJobPhoto {
   url: string;
   blob: Blob;
   created_at: string;
+  vehicleId?: string;
+  vehicleLabel?: string;
 }
 
 /**
@@ -29,14 +31,20 @@ export async function loadJobPhotos(jobId: string): Promise<LoadedJobPhoto[]> {
     try {
       let mime = 'image/jpeg';
       let caption = '';
+      let vehicleId: string | undefined;
+      let vehicleLabel: string | undefined;
       if (r.mime_enc) {
         try { mime = await C.decryptJson<string>(key, r.mime_enc, C.aad.attachmentMime(jobId, r.id)); } catch { /* default */ }
       }
       if (!mime.startsWith('image/')) continue;
       if (r.meta_enc) {
         try {
-          const meta = await C.decryptJson<{ caption?: string }>(key, r.meta_enc, C.aad.attachmentMeta(jobId, r.id));
+          const meta = await C.decryptJson<{ caption?: string; vehicleId?: string; vehicleLabel?: string; extra?: Record<string, any> }>(key, r.meta_enc, C.aad.attachmentMeta(jobId, r.id));
           caption = typeof meta?.caption === 'string' ? meta.caption : '';
+          const vid = typeof meta?.vehicleId === 'string' ? meta.vehicleId.trim() : typeof meta?.extra?.vehicleId === 'string' ? meta.extra.vehicleId.trim() : '';
+          const vLabel = typeof meta?.vehicleLabel === 'string' ? meta.vehicleLabel.trim() : typeof meta?.extra?.vehicleLabel === 'string' ? meta.extra.vehicleLabel.trim() : '';
+          if (vid) vehicleId = vid;
+          if (vLabel) vehicleLabel = vLabel;
         } catch { /* ignore */ }
       }
       const filename = String(r.file_url || '').split('/').pop() || '';
@@ -54,6 +62,8 @@ export async function loadJobPhotos(jobId: string): Promise<LoadedJobPhoto[]> {
         url: URL.createObjectURL(blob),
         blob,
         created_at: String(r.created_at || ''),
+        ...(vehicleId ? { vehicleId } : {}),
+        ...(vehicleLabel ? { vehicleLabel } : {}),
       });
     } catch { /* skip unreadable attachment */ }
   }

@@ -52,6 +52,7 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [photoCategory, setPhotoCategory] = useState('general');
   const [photoCaption, setPhotoCaption] = useState('');
+  const [photoVehicleId, setPhotoVehicleId] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -158,8 +159,27 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     };
   }, [current?.jobId]);
 
+  const invoiceVehicles = useMemo(
+    () => (Array.isArray(invoice.vehicles) && invoice.vehicles.length > 1 ? invoice.vehicles : []),
+    [invoice.vehicles],
+  );
+  const vehicleLabelOf = useCallback((v: { year?: string; make?: string; model?: string }, idx: number) => {
+    const ymm = [v.year, v.make, v.model].filter(Boolean).join(' ').trim();
+    return ymm ? `#${idx + 1} ${ymm}` : `Vehicle ${idx + 1}`;
+  }, []);
+
+  useEffect(() => {
+    if (invoiceVehicles.length === 0) {
+      setPhotoVehicleId('');
+    } else if (photoVehicleId && !invoiceVehicles.some(v => v.id === photoVehicleId)) {
+      setPhotoVehicleId(invoiceVehicles[0].id);
+    } else if (!photoVehicleId) {
+      setPhotoVehicleId(invoiceVehicles[0].id);
+    }
+  }, [invoiceVehicles]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const includedPhotos = useMemo(
-    () => jobPhotos.filter(p => selectedPhotoIds.includes(p.id)).slice(0, 12),
+    () => jobPhotos.filter(p => selectedPhotoIds.includes(p.id)).slice(0, 24),
     [jobPhotos, selectedPhotoIds],
   );
   const togglePhoto = (id: string) => setSelectedPhotoIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
@@ -175,11 +195,15 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     setUploadingPhoto(true);
     setError('');
     try {
+      const targetVehIdx = photoVehicleId ? invoiceVehicles.findIndex(v => v.id === photoVehicleId) : -1;
+      const targetVehicleId = targetVehIdx >= 0 ? invoiceVehicles[targetVehIdx].id : undefined;
+      const targetVehicleLabel = targetVehIdx >= 0 ? vehicleLabelOf(invoiceVehicles[targetVehIdx], targetVehIdx) : undefined;
       const added: LoadedJobPhoto[] = [];
       for (const file of imageFiles) {
         const created = await uploadJobAttachment(current.jobId, file, {
           category: photoCategory,
           caption: photoCaption.trim() || undefined,
+          ...(targetVehicleId ? { vehicleId: targetVehicleId, vehicleLabel: targetVehicleLabel } : {}),
         });
         const blob = new Blob([await file.arrayBuffer()], { type: file.type || 'image/jpeg' });
         added.push({
@@ -190,12 +214,13 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
           url: URL.createObjectURL(blob),
           blob,
           created_at: created.created_at || new Date().toISOString(),
+          ...(targetVehicleId ? { vehicleId: targetVehicleId, vehicleLabel: targetVehicleLabel } : {}),
         });
       }
       setJobPhotos(prev => [...added, ...prev]);
       setSelectedPhotoIds(prev => [...new Set([...prev, ...added.map(p => p.id)])]);
       setPhotoCaption('');
-      say(`Added ${added.length} encrypted photo${added.length === 1 ? '' : 's'} to this job & invoice.`);
+      say(`Added ${added.length} encrypted photo${added.length === 1 ? '' : 's'}${targetVehicleLabel ? ` to ${targetVehicleLabel}` : ' to this job & invoice'}.`);
     } catch (e: any) {
       setError(e?.message || 'Could not upload photo.');
     } finally {
@@ -238,7 +263,9 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
     const pdfPhotos = (await Promise.all(
       includedPhotos.map(async (p) => {
         const image = await photoBlobToPdfImage(p.blob);
-        return image ? { caption: p.caption, category: p.category, image } : null;
+        return image
+          ? { caption: p.caption, category: p.category, vehicleId: p.vehicleId, vehicleLabel: p.vehicleLabel, image }
+          : null;
       }),
     )).filter((x): x is NonNullable<typeof x> => x !== null);
     return renderPdf(invoice, settings, { photos: pdfPhotos });
@@ -404,7 +431,21 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
                       </div>
                     </div>
                     {canEdit && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className={`grid grid-cols-1 ${invoiceVehicles.length > 1 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2`}>
+                        {invoiceVehicles.length > 1 && (
+                          <select
+                            aria-label="Assign photo to vehicle"
+                            className={inputCls}
+                            value={photoVehicleId}
+                            onChange={e => setPhotoVehicleId(e.target.value)}
+                            disabled={uploadingPhoto}
+                          >
+                            {invoiceVehicles.map((v, idx) => (
+                              <option key={v.id} value={v.id}>{vehicleLabelOf(v, idx)}</option>
+                            ))}
+                            <option value="">General Job</option>
+                          </select>
+                        )}
                         <select
                           aria-label="Photo category"
                           className={inputCls}
@@ -431,7 +472,89 @@ export default function InvoiceWorkspace({ jobId, openId }: { jobId?: string | n
                       </div>
                     )}
                     {jobPhotos.length === 0 ? (
-                      <p className="text-xs text-gray-400">No photos on this job yet. Click <b className="text-gray-200">Add Photo</b> to encrypt and attach images directly to this invoice &amp; PDF (up to 12).</p>
+                      <p className="text-xs text-gray-400">No photos on this job yet. Click <b className="text-gray-200">Add Photo</b> to encrypt and attach images directly to this invoice &amp; PDF.</p>
+                    ) : invoiceVehicles.length > 1 ? (
+                      (() => {
+                        const vehIds = new Set(invoiceVehicles.map(v => v.id));
+                        const groups: Array<{ key: string; title: string; items: LoadedJobPhoto[] }> = [
+                          ...invoiceVehicles.map((v, idx) => ({
+                            key: v.id,
+                            title: vehicleLabelOf(v, idx),
+                            items: jobPhotos.filter(p => p.vehicleId === v.id),
+                          })),
+                          {
+                            key: '__general__',
+                            title: 'General Job Photos',
+                            items: jobPhotos.filter(p => !p.vehicleId || !vehIds.has(p.vehicleId)),
+                          },
+                        ].filter(g => g.items.length > 0);
+                        return (
+                          <div className="space-y-3">
+                            {groups.map(grp => {
+                              const grpIds = grp.items.map(p => p.id);
+                              const grpSelected = grpIds.filter(id => selectedPhotoIds.includes(id)).length;
+                              return (
+                                <div key={grp.key} className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-semibold text-gray-300">
+                                      {grp.title} <span className="text-gray-500">({grpSelected}/{grp.items.length})</span>
+                                    </span>
+                                    <div className="flex gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedPhotoIds(prev => [...new Set([...prev, ...grpIds])])}
+                                        className="text-[10px] text-gray-400 hover:text-white px-1.5 py-0.5 rounded bg-white/5"
+                                      >
+                                        All
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedPhotoIds(prev => prev.filter(id => !grpIds.includes(id)))}
+                                        className="text-[10px] text-gray-400 hover:text-white px-1.5 py-0.5 rounded bg-white/5"
+                                      >
+                                        None
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                                    {grp.items.map(p => {
+                                      const on = selectedPhotoIds.includes(p.id);
+                                      return (
+                                        <div
+                                          key={p.id}
+                                          className={`relative group rounded-xl overflow-hidden border transition-all ${on ? 'border-[#7c3bed] ring-2 ring-[#7c3bed]/40' : 'border-white/10 opacity-50 hover:opacity-80'}`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => togglePhoto(p.id)}
+                                            className="w-full text-left block"
+                                          >
+                                            <img src={p.url} alt={p.caption || p.category} className="w-full h-16 object-cover bg-black/40" />
+                                            <div className="px-1.5 py-1 text-[10px] text-gray-200 truncate bg-black/60">
+                                              {p.category.toUpperCase()}{p.caption ? ` · ${p.caption}` : ''}
+                                            </div>
+                                          </button>
+                                          {canEdit && (
+                                            <button
+                                              type="button"
+                                              title="Delete photo"
+                                              aria-label="Delete photo"
+                                              onClick={() => handleDeletePhoto(p)}
+                                              className="absolute top-1 right-1 p-1 rounded-lg bg-black/70 text-gray-300 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()
                     ) : (
                       <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                         {jobPhotos.map(p => {

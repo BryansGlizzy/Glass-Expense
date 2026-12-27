@@ -211,6 +211,40 @@ await t('3. Multi-vehicle intake, prefill, normalization, SheetModel, InvoiceShe
   // Single-vehicle invoice keeps vehicleSections undefined (backward compatible)
   const single = createEmptyInvoice({ vehicle: { year: '2020', make: 'Ford', model: 'F-150' } });
   assert.equal(buildSheetModel(single).vehicleSections, undefined);
+
+  // Per-vehicle photo pairing on InvoiceSheet HTML preview & Page-Per-Vehicle PDF
+  const sheetPhotos = [
+    { id: 'ph-1', url: 'blob:1', category: 'before', caption: 'F-150 worn rotor', vehicleId: 'veh-1', vehicleLabel: '#1 2020 Ford F-150' },
+    { id: 'ph-2', url: 'blob:2', category: 'after', caption: 'Civic oil filter', vehicleId: 'veh-2', vehicleLabel: '#2 2018 Honda Civic' },
+    { id: 'ph-3', url: 'blob:3', category: 'general', caption: 'Shop driveway overview' },
+  ];
+  const htmlWithPhotos = renderToStaticMarkup(React.createElement(InvoiceSheet, { model, photos: sheetPhotos }));
+  const v1PhotoIdx = htmlWithPhotos.indexOf('Vehicle 1 Photos');
+  const pageBreakIdx = htmlWithPhotos.indexOf('class="sh-page-break"');
+  const v2PhotoIdx = htmlWithPhotos.indexOf('Vehicle 2 Photos');
+  const genPhotoIdx = htmlWithPhotos.indexOf('General Job Photos');
+  assert.ok(v1PhotoIdx > 0 && pageBreakIdx > v1PhotoIdx, 'Vehicle 1 Photos must render before Vehicle 2 page break');
+  assert.ok(v2PhotoIdx > pageBreakIdx, 'Vehicle 2 Photos must render inside Vehicle 2 section');
+  assert.ok(genPhotoIdx > v2PhotoIdx, 'Unassigned photos must render under General Job Photos at the end');
+  assert.ok(htmlWithPhotos.includes('F-150 worn rotor'));
+  assert.ok(htmlWithPhotos.includes('Civic oil filter'));
+  assert.ok(htmlWithPhotos.includes('Shop driveway overview'));
+
+  const fakeJpeg = { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 400, height: 300, components: 3 as const };
+  const pdfWithPhotos = renderPdf(norm, settings, {
+    photos: [
+      { category: 'before', caption: 'F-150 worn rotor', vehicleId: 'veh-1', image: fakeJpeg },
+      { category: 'after', caption: 'Civic oil filter', vehicleId: 'veh-2', image: fakeJpeg },
+      { category: 'general', caption: 'Shop driveway overview', image: fakeJpeg },
+    ],
+  });
+  const pdfPhotosText = new TextDecoder('latin1').decode(pdfWithPhotos.bytes);
+  assert.ok(pdfPhotosText.includes('VEHICLE 1 PHOTOS'));
+  assert.ok(pdfPhotosText.includes('VEHICLE 2 PHOTOS'));
+  assert.ok(pdfPhotosText.includes('GENERAL JOB PHOTOS'));
+  assert.ok(pdfPhotosText.includes('F-150 worn rotor'));
+  assert.ok(pdfPhotosText.includes('Civic oil filter'));
+  assert.ok(pdfPhotosText.includes('Shop driveway overview'));
 });
 
 await t('4. GE-Automotive per-field OCR strictly scopes output and never leaks door-sticker digits into odometer', () => {

@@ -21,8 +21,8 @@ export interface SheetPdfOptions {
   paymentBoxes?: string[];
   paymentReceivedLabel?: string;
   payHeading?: string;
-  /** Optional job photos (e.g. from GE-Automotive) embedded in a 2-column grid after the signature block. */
-  photos?: Array<{ caption?: string; category?: string; image: PdfLogo }>;
+  /** Optional job photos (e.g. from GE-Automotive) embedded in a 2-column grid (per vehicle when paired, or after the signature block). */
+  photos?: Array<{ caption?: string; category?: string; vehicleId?: string; vehicleLabel?: string; image: PdfLogo }>;
   /** Left side of the footer, e.g. "11/9/26, 6:10 PM". */
   generatedAt: string;
   /** Centre of the footer. */
@@ -172,6 +172,40 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
       parts.rows.map(r => [r.partNumber, r.description, r.quantity, r.unitPrice, r.amount]), parts.emptyText, parts.subtotalLabel, parts.subtotal, [1, 4]);
   };
 
+  const extraImages: Array<{ name: string; image: PdfLogo }> = [];
+  const allPhotos = (o.photos ?? []).slice(0, 24);
+  const drawPhotosGrid = (heading: string, list: NonNullable<SheetPdfOptions['photos']>) => {
+    if (list.length === 0) return;
+    const gapX = 12;
+    const cardW = (CW - gapX) / 2;
+    const imgMaxW = cardW - 12;
+    const imgMaxH = 150;
+    const cardH = imgMaxH + 34;
+    if (y - (24 + cardH) < BOTTOM) newPage();
+    text(heading.toUpperCase(), L, y - 9, 9.5, { bold: true, color: INK });
+    y -= 18;
+    for (let i = 0; i < list.length; i += 2) {
+      ensure(cardH + 10);
+      const rowPhotos = list.slice(i, i + 2);
+      rowPhotos.forEach((ph, colIdx) => {
+        const imName = `Im${extraImages.length + 2}`;
+        extraImages.push({ name: imName, image: ph.image });
+        const cx = L + colIdx * (cardW + gapX);
+        page.drawRoundRect(cx, y - cardH, cardW, cardH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
+        const fitted = fitInside(ph.image.width, ph.image.height, imgMaxW, imgMaxH);
+        const ix = cx + (cardW - fitted.w) / 2;
+        const iy = y - 8 - imgMaxH + (imgMaxH - fitted.h) / 2;
+        page.drawImage(imName, ix, iy, fitted.w, fitted.h);
+        const label = [ph.category ? ph.category.toUpperCase() : '', ph.caption || ''].filter(Boolean).join(' — ') || 'Job Photo';
+        text(clipOne(label, cardW - 14, 8), cx + 7, y - cardH + 10, 8, { color: SLATE });
+      });
+      y -= cardH + 10;
+    }
+  };
+
+  let drewVehiclePhotos = false;
+  const vehicleSectionIds = new Set((m.vehicleSections ?? []).map(s => s.id));
+
   if (m.vehicleSections && m.vehicleSections.length > 1) {
     m.vehicleSections.forEach((sec, idx) => {
       if (idx === 0) {
@@ -194,6 +228,12 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
       text(`Vehicle ${sec.index} Subtotal:`, R - 92, y - 13.5, 9, { bold: true, color: SLATE, align: 'right' });
       text(sec.sectionSubtotal, R - 8, y - 13.5, 9, { bold: true, color: INK, align: 'right' });
       y -= 32;
+
+      const secPhotos = allPhotos.filter(p => p.vehicleId === sec.id).slice(0, 12);
+      if (secPhotos.length > 0) {
+        drewVehiclePhotos = true;
+        drawPhotosGrid(`Vehicle ${sec.index} Photos`, secPhotos);
+      }
     });
 
     if (m.generalLabor) {
@@ -285,35 +325,13 @@ export function generateSheetPdf(m: SheetModel, o: SheetPdfOptions): Uint8Array 
   text(m.signature.customerCaption, L, y - 10, 7.5, { color: MUTED }); text(m.signature.dateCaption, R - dateW, y - 10, 7.5, { color: MUTED });
   y -= 28;
 
-  // ── Optional Job Photos Grid ────────────────────────────────────────────────
-  const extraImages: Array<{ name: string; image: PdfLogo }> = [];
-  const photos = (o.photos ?? []).slice(0, 12);
-  if (photos.length > 0) {
-    const gapX = 12;
-    const cardW = (CW - gapX) / 2;
-    const imgMaxW = cardW - 12;
-    const imgMaxH = 150;
-    const cardH = imgMaxH + 34;
-    if (y - (24 + cardH) < BOTTOM) newPage();
-    text('JOB PHOTOS', L, y - 9, 9.5, { bold: true, color: INK });
-    y -= 18;
-    for (let i = 0; i < photos.length; i += 2) {
-      ensure(cardH + 10);
-      const rowPhotos = photos.slice(i, i + 2);
-      rowPhotos.forEach((ph, colIdx) => {
-        const imName = `Im${extraImages.length + 2}`;
-        extraImages.push({ name: imName, image: ph.image });
-        const cx = L + colIdx * (cardW + gapX);
-        page.drawRoundRect(cx, y - cardH, cardW, cardH, 6, { fill: BOX_BG, stroke: BORDER, lineWidth: 0.75 });
-        const fitted = fitInside(ph.image.width, ph.image.height, imgMaxW, imgMaxH);
-        const ix = cx + (cardW - fitted.w) / 2;
-        const iy = y - 8 - imgMaxH + (imgMaxH - fitted.h) / 2;
-        page.drawImage(imName, ix, iy, fitted.w, fitted.h);
-        const label = [ph.category ? ph.category.toUpperCase() : '', ph.caption || ''].filter(Boolean).join(' — ') || 'Job Photo';
-        text(clipOne(label, cardW - 14, 8), cx + 7, y - cardH + 10, 8, { color: SLATE });
-      });
-      y -= cardH + 10;
-    }
+  // ── Optional General / Unassigned Job Photos Grid ───────────────────────────
+  const isMultiVehicle = Boolean(m.vehicleSections && m.vehicleSections.length > 1);
+  const generalPhotos = isMultiVehicle
+    ? allPhotos.filter(p => !p.vehicleId || !vehicleSectionIds.has(p.vehicleId)).slice(0, 12)
+    : allPhotos.slice(0, 12);
+  if (generalPhotos.length > 0) {
+    drawPhotosGrid(drewVehiclePhotos ? 'General Job Photos' : 'Job Photos', generalPhotos);
   }
 
   // ── Footer on every page: generated at, app name, page n of N ───────────────

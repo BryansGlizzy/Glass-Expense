@@ -130,6 +130,7 @@ export default function AssetsWorkspace({ jobId, jobs, onCountChange }: AssetsWo
           it.caption,
           it.filename,
           it.category,
+          it.vehicleLabel || '',
           sourceLabel,
           it.user_name,
         ].join(' ').toLowerCase();
@@ -439,6 +440,11 @@ export default function AssetsWorkspace({ jobId, jobs, onCountChange }: AssetsWo
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-black/65 text-gray-200 border border-white/15 backdrop-blur-md">
                       {item.category}
                     </span>
+                    {item.vehicleLabel && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/80 text-white border border-sky-200/30 backdrop-blur-md">
+                        {item.vehicleLabel}
+                      </span>
+                    )}
                   </div>
 
                   {isArchived && !jobId && (
@@ -518,6 +524,11 @@ export default function AssetsWorkspace({ jobId, jobs, onCountChange }: AssetsWo
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-white/10 text-gray-300">
                     {preview.item.category}
                   </span>
+                  {preview.item.vehicleLabel && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/25 text-sky-200 border border-sky-400/30">
+                      {preview.item.vehicleLabel}
+                    </span>
+                  )}
                 </div>
                 {jobMap[preview.item.job_id] && (
                   <Link
