@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Briefcase, ChevronRight, Link as LinkIcon, Archive, Trash2, Search, Filter, Calendar, LogOut, Tag as TagIcon, BarChart3, Calculator, FileText, AlertTriangle, Images } from 'lucide-react';
+import { Plus, Briefcase, ChevronRight, Link as LinkIcon, Archive, Trash2, Search, Filter, Calendar, LogOut, Tag as TagIcon, BarChart3, Calculator, FileText, AlertTriangle, Images, CopyPlus } from 'lucide-react';
 import { invoicesApi, type InvoiceRecord } from '../invoice/client';
 import { attentionItems, jobBadge, type BadgeTone } from '../invoice/attention';
 import { todayIso } from '../invoice/model';
@@ -13,6 +13,8 @@ import ReportsWorkspace from '../components/ReportsWorkspace';
 import TaxCenter from './TaxCenter';
 import InvoiceWorkspace from '../components/invoice/InvoiceWorkspace';
 import AssetsWorkspace from '../components/AssetsWorkspace';
+import ReopenJobModal from '../components/ReopenJobModal';
+import type { JobIntake } from '../invoice/intake';
 
 type ViewMode = 'mine' | 'joined' | 'calendar' | 'reports' | 'invoices' | 'taxes' | 'assets' | 'archived';
 const VIEW_MODES: ViewMode[] = ['mine', 'joined', 'calendar', 'reports', 'invoices', 'taxes', 'assets', 'archived'];
@@ -34,6 +36,9 @@ interface Job {
   google_event_id?: string | null;
   client_name?: string | null;
   client_email?: string | null;
+  client_phone?: string | null;
+  client_address?: string | null;
+  intake?: JobIntake | null;
   invoice_number?: string | null;
   invoice_tag?: string | null;
   invoice_seq?: number | null;
@@ -43,6 +48,7 @@ export default function Dashboard() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
+  const [reopenJob, setReopenJob] = useState<Job | null>(null);
   
   const [searchParams, setSearchParams] = useSearchParams();
   const [viewModeState, setViewModeState] = useState<ViewMode>(
@@ -572,13 +578,28 @@ export default function Dashboard() {
                       </div>
                     )}
                     {job.created_by === user?.id ? (
-                      <button
-                        onClick={(e) => handleDeleteJob(e, job.id)}
-                        className="p-2 text-gray-500 hover:text-rose-400 hover:bg-rose-400/10 rounded-lg transition-colors"
-                        title="Delete Job"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <>
+                        {Boolean(job.is_archived) && (
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setReopenJob(job);
+                            }}
+                            className="p-2 text-gray-400 hover:text-[#a78bfa] hover:bg-[#7c3bed]/15 rounded-lg transition-colors"
+                            title="Open as New Job"
+                          >
+                            <CopyPlus className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          onClick={(e) => handleDeleteJob(e, job.id)}
+                          className="p-2 text-gray-500 hover:text-rose-400 hover:bg-rose-400/10 rounded-lg transition-colors"
+                          title="Delete Job"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
                     ) : (
                       <button
                         onClick={(e) => handleLeaveJob(e, job.id)}
@@ -861,6 +882,18 @@ export default function Dashboard() {
             </form>
           </motion.div>
         </div>
+      )}
+      {reopenJob && (
+        <ReopenJobModal
+          job={reopenJob}
+          token={token}
+          onClose={() => setReopenJob(null)}
+          onCreated={(newJob) => {
+            setReopenJob(null);
+            setJobs(prev => [newJob, ...prev]);
+            navigate(`/jobs/${newJob.id}`);
+          }}
+        />
       )}
     </div>
   );

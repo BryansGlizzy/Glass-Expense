@@ -211,4 +211,16 @@ Declare in `ge-addon.json`:
 - `sdk.customers.linkJob(jobId, customerId, subjectIds?)` — Link a job & specific Subjects to a Customer.
 - `sdk.customers.listJobHistory(customerId, subjectId?)` — Retrieve past service visits (date, title, services, mileage, stage, invoice total & payment status) for the customer or filtered to one specific vehicle/asset.
 
+---
+
+## 7. Reopening Archived Jobs ("Open as New Job")
+
+When a user chooses **Open as New Job** on an archived job (`POST /api/jobs/:id/reopen`), GlassExpense keeps the archived job untouched and creates a brand-new blank job (0 expenses, 0 invoices, 0 photos, new sequential invoice number, and a fresh E2EE job key). To ensure addons like `GE-Automotive` and future trade addons work seamlessly on repeat visits without writing extra boilerplate, GlassExpense automatically carries forward:
+
+- **Client & contact info:** `client_name`, `client_email`, `client_phone`, `client_address`, `job_rate`, `mode`, `ledger_type`, `invoice_tag`, and `org_id`.
+- **Structured intake & addon-injected fields (`job.intake`):** `contact`, `location`, `vehicle`, `vehicles` (multi-vehicle), `fields` (any custom key-value data written via `sdk.jobs.updateIntake()`), and non-narrative `extra` fields. Visit-specific fields (`services`, `symptoms`, `preferred`, `quote`, `partsPolicy`, `externalRef`, and old `description`/AI notes) are cleared.
+- **Declarative addon job cards (`_job_card`):** Any `_job_card` records written via `sdk.jobs.setAddonCard()` are decrypted and re-encrypted under the new job's key so addon summary cards appear immediately on the new Job page.
+- **CRM Customer & Saved Subjects:** If the archived job is linked to a Customer via `sdk.customers.linkJob()`, the new job is automatically linked to the same Customer and saved Subjects so service history and asset garages stay connected.
+- **Visit-scoped `app_records` stay blank:** Per-visit addon records (such as `job_status`, `job_timer`, `labor_log`, and `part_log`) are intentionally **not** copied so the new job starts fresh in the addon.
+
 See a complete minimal working example in [`docs/examples/hello-addon/`](./examples/hello-addon/).

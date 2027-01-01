@@ -2,12 +2,15 @@ import * as C from '../crypto';
 import { parseInvoiceSequence } from '../../utils/invoice';
 import { api, getSession, getJobKey, requireJobKey, invalidate, ensureJobKeys, rememberJobKey, HttpError } from '../session';
 import {
-  JobBlob, JobView, LedgerType, emptyJobBlob, listJobs, getJob, writeJob, listExpenses, getBlob, uuid, encExpense, toExpenseBlob,
+  JobBlob, JobView, LedgerType, emptyJobBlob, listJobs, getJob, writeJob, listExpenses, getBlob, uuid, deterministicUuid, encExpense, toExpenseBlob,
 } from '../store';
 import { listOrgs, buildAutoAdoptMemberKeys } from '../orgs';
 import { getAccountPreferences } from '../preferences';
+import { getJobCustomer, linkJobToCustomer } from '../customers';
 import { nextInvoiceForTag } from '../invoice';
+import { displayPhone, resolveJobIntake, type JobIntake } from '../../invoice/intake';
 import { normalizeSettings } from '../../invoice/settings';
+import type { AddonJobCardData } from '../../addons/types';
 import { Route, Req, Res, ok, bad, NotFound, Forbidden } from './types';
 
 const clean = (v: any, max = 5000): string | null => {
@@ -42,6 +45,158 @@ async function loadJobOr404(id: string): Promise<JobView> {
   const job = await getJob(id);
   if (!job) throw new NotFound('Job not found');
   return job;
+}
+
+export interface ReopenJobOverrides {
+  title?: string;
+  description?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+/**
+ * Builds a fresh, blank JobBlob prefilled with reusable client & addon-injected intake data
+ * (contact, location, vehicle(s), custom addon fields) from an existing job. Visit-specific
+ * fields (old description / AI research, old services, symptoms, preferred dates, quote,
+ * externalRef, invoice notes) are intentionally cleared so the new job starts empty.
+ */
+export function buildReopenedJobBlob(
+  source: JobView,
+  nextInvoice: { invoiceNumber: string; nextSeq: number },
+  overrides: ReopenJobOverrides = {},
+  now: Date = new Date(),
+): JobBlob {
+  const resolved = resolveJobIntake(source, now);
+  const title = clean(overrides.title, 200) || clean(source.title, 200) || 'Untitled Job';
+  const description = overrides.description !== undefined ? clean(overrides.description, 100000) : null;
+  const mode: 'budget' | 'expense' = source.mode === 'budget' ? 'budget' : 'expense';
+  const ledgerType: LedgerType | null = cleanLedgerType(source.ledger_type) ?? (mode === 'budget' ? 'client_job' : null);
+
+  const clientName = clean(source.client_name, 200) || clean(resolved.contact.name, 200);
+  const clientEmail = clean(source.client_email, 254) || clean(resolved.contact.email, 254);
+  const clientPhone = clean(source.client_phone, 40)
+    || (resolved.contact.phone ? clean(displayPhone(resolved.contact.phone), 40) : null);
+  const clientAddress = clean(source.client_address, 500) || clean(resolved.location?.raw, 500);
+  const cleanTag = source.invoice_tag ? String(source.invoice_tag).replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase() : null;
+
+  const contact: JobIntake['contact'] = {
+    ...(resolved.contact.name ? { name: resolved.contact.name } : {}),
+    ...(resolved.contact.email ? { email: resolved.contact.email } : {}),
+    ...(resolved.contact.phone ? { phone: resolved.contact.phone } : {}),
+  };
+  const location = resolved.location ? { ...resolved.location } : undefined;
+  const vehicle = resolved.vehicle ? { ...resolved.vehicle } : undefined;
+  const vehicles = Array.isArray(resolved.vehicles) && resolved.vehicles.length > 0
+    ? resolved.vehicles.map(v => ({ ...v }))
+    : undefined;
+  const fields = resolved.fields && Object.keys(resolved.fields).length > 0
+    ? { ...resolved.fields }
+    : undefined;
+  const extra: Record<string, string> = {};
+  for (const [k, v] of Object.entries(resolved.extra ?? {})) {
+    if (!/^line\d+$/.test(k) && typeof v === 'string' && v.trim()) {
+      extra[k] = v;
+    }
+  }
+
+  const hasReusableIntake = Boolean(
+    contact.name || contact.email || contact.phone
+    || location || vehicle || (vehicles && vehicles.length > 0)
+    || fields || Object.keys(extra).length > 0,
+  );
+
+  const carriedIntake: JobIntake | null = hasReusableIntake
+    ? cleanIntake({
+        v: 1,
+        source: 'manual',
+        receivedAt: now.toISOString(),
+        contact,
+        ...(location ? { location } : {}),
+        services: [],
+        ...(vehicle ? { vehicle } : {}),
+        ...(vehicles ? { vehicles } : {}),
+        ...(fields ? { fields } : {}),
+        partsPolicy: 'unknown',
+        extra,
+        warnings: [],
+      })
+    : null;
+
+  return {
+    ...emptyJobBlob(),
+    title,
+    description,
+    mode,
+    ledger_type: ledgerType,
+    client_name: clientName,
+    client_address: clientAddress,
+    client_email: clientEmail,
+    client_phone: clientPhone,
+    intake: carriedIntake,
+    job_rate: Number(source.job_rate) || 0,
+    invoice_notes: null,
+    invoice_tag: cleanTag,
+    invoice_seq: nextInvoice.nextSeq,
+    invoice_number: nextInvoice.invoiceNumber,
+    google_sync_expenses: source.google_sync_expenses ? 1 : 0,
+  };
+}
+
+async function resolveOrgForNewJob(
+  requestedOrgId: string | null,
+  jobMode: 'budget' | 'expense',
+  jobId: string,
+  jobKey: Uint8Array,
+  autoAdopt: boolean,
+): Promise<{ orgId: string | null; memberKeys: Array<{ user_id: string; encrypted_key: string }> }> {
+  let orgId: string | null = requestedOrgId;
+  let memberKeys: Array<{ user_id: string; encrypted_key: string }> = [];
+  try {
+    const prefs = await getAccountPreferences();
+    if (!orgId && prefs.account_mode === 'organization') {
+      const orgs = await listOrgs();
+      const activeOrg = (prefs.active_org_id ? orgs.find(o => o.id === prefs.active_org_id && o.status === 'active') : null)
+        ?? orgs.find(o => o.status === 'active' && (o.role === 'owner' || o.role === 'admin'));
+      if (activeOrg) {
+        orgId = activeOrg.id;
+        if (jobMode === 'budget' && activeOrg.auto_adopt_jobs && autoAdopt) {
+          memberKeys = await buildAutoAdoptMemberKeys(activeOrg.id, jobId, jobKey);
+        }
+      }
+    } else if (orgId && jobMode === 'budget' && autoAdopt) {
+      const orgs = await listOrgs();
+      const target = orgs.find(o => o.id === orgId && o.status === 'active');
+      if (target?.auto_adopt_jobs) {
+        memberKeys = await buildAutoAdoptMemberKeys(target.id, jobId, jobKey);
+      }
+    }
+  } catch { /* non-blocking: job creation still succeeds */ }
+  return { orgId, memberKeys };
+}
+
+/** Re-encrypts declarative `_job_card` records from all addons onto the newly created job. */
+async function copyDeclarativeJobCards(sourceJobId: string, targetJobId: string, targetJobKey: Uint8Array): Promise<number> {
+  let sourceKey: Uint8Array;
+  try { sourceKey = await requireJobKey(sourceJobId); } catch { return 0; }
+  let copied = 0;
+  try {
+    const params = new URLSearchParams({ app_id: '*', scope_type: 'job', scope_id: sourceJobId, record_type: '_job_card' });
+    const rows = await api<any[]>('GET', `/api/v2/app-records?${params.toString()}`);
+    for (const r of rows || []) {
+      try {
+        const card = await C.decryptJson<AddonJobCardData>(sourceKey, r.enc, C.aad.appRecord(r.app_id, 'job', sourceJobId, r.id));
+        if (!card?.title) continue;
+        const newId = await deterministicUuid(`job-card|${r.app_id}|${targetJobId}`);
+        const nextCard: AddonJobCardData = { ...card, updatedAt: new Date().toISOString() };
+        const enc = await C.encryptJson(targetJobKey, nextCard, C.aad.appRecord(r.app_id, 'job', targetJobId, newId));
+        await api('PUT', `/api/v2/app-records/${newId}`, {
+          body: { app_id: r.app_id, record_type: '_job_card', scope_type: 'job', scope_id: targetJobId, enc },
+        });
+        copied++;
+      } catch { /* skip unreadable card */ }
+    }
+  } catch { /* non-blocking */ }
+  return copied;
 }
 
 export const jobRoutes: Route[] = [
@@ -91,28 +246,8 @@ export const jobRoutes: Route[] = [
 
     // If the user is in Organization mode with an active org, attach org_id; if it's a Job (budget mode)
     // and auto_adopt_jobs is enabled, automatically ECDH-wrap jobKey for active org members.
-    let orgId: string | null = typeof body.org_id === 'string' ? body.org_id : null;
-    let memberKeys: Array<{ user_id: string; encrypted_key: string }> = [];
-    try {
-      const prefs = await getAccountPreferences();
-      if (!orgId && prefs.account_mode === 'organization') {
-        const orgs = await listOrgs();
-        const activeOrg = (prefs.active_org_id ? orgs.find(o => o.id === prefs.active_org_id && o.status === 'active') : null)
-          ?? orgs.find(o => o.status === 'active' && (o.role === 'owner' || o.role === 'admin'));
-        if (activeOrg) {
-          orgId = activeOrg.id;
-          if (jobMode === 'budget' && activeOrg.auto_adopt_jobs && body.auto_adopt !== false) {
-            memberKeys = await buildAutoAdoptMemberKeys(activeOrg.id, id, jobKey);
-          }
-        }
-      } else if (orgId && jobMode === 'budget' && body.auto_adopt !== false) {
-        const orgs = await listOrgs();
-        const target = orgs.find(o => o.id === orgId && o.status === 'active');
-        if (target?.auto_adopt_jobs) {
-          memberKeys = await buildAutoAdoptMemberKeys(target.id, id, jobKey);
-        }
-      }
-    } catch { /* non-blocking: job creation still succeeds */ }
+    const requestedOrgId = typeof body.org_id === 'string' ? body.org_id : null;
+    const { orgId, memberKeys } = await resolveOrgForNewJob(requestedOrgId, jobMode, id, jobKey, body.auto_adopt !== false);
 
     const result = await writeJob(id, blob, { start_date: date(body.start_date), end_date: date(body.end_date) }, { create: { jobKey, org_id: orgId, member_keys: memberKeys } });
     rememberJobKey(id, jobKey);
@@ -174,6 +309,58 @@ export const jobRoutes: Route[] = [
     await api('PATCH', `/api/v2/jobs/${m[1]}/archive`, { body: { is_archived: !!body.is_archived } });
     invalidate('jobs');
     return ok();
+  }],
+
+  ['POST', /^\/api\/jobs\/([^/]+)\/reopen$/, async ({ m, body }) => {
+    const source = await loadJobOr404(m[1]);
+    if (source.role !== 'owner') throw new Forbidden('Only the creator can open this job as a new job');
+    if (source.locked) throw new Forbidden('This job is locked');
+
+    const newId = uuid();
+    const jobKey = C.generateJobKey();
+    const owned = await ownedJobs();
+    const prefix = await defaultPrefix();
+    const cleanTag = source.invoice_tag ? String(source.invoice_tag).replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase() : null;
+    const nextInv = nextInvoiceForTag(owned, prefix, cleanTag);
+
+    const blob = buildReopenedJobBlob(source, nextInv, {
+      title: body?.title,
+      description: body?.description !== undefined ? body.description : undefined,
+      start_date: body?.start_date,
+      end_date: body?.end_date,
+    });
+
+    const requestedOrgId = typeof body?.org_id === 'string' ? body.org_id : (source.org_id ?? null);
+    const { orgId, memberKeys } = await resolveOrgForNewJob(requestedOrgId, blob.mode, newId, jobKey, body?.auto_adopt !== false);
+
+    const result = await writeJob(
+      newId,
+      blob,
+      { start_date: date(body?.start_date), end_date: date(body?.end_date) },
+      { create: { jobKey, org_id: orgId, member_keys: memberKeys } },
+    );
+    rememberJobKey(newId, jobKey);
+    invalidate('jobs');
+
+    const copiedAddonCards = await copyDeclarativeJobCards(source.id, newId, jobKey);
+
+    let linkedCustomer = false;
+    try {
+      const linked = await getJobCustomer(source.id);
+      if (linked?.customer?.id) {
+        await linkJobToCustomer(newId, linked.customer.id, linked.linkedSubjectIds);
+        linkedCustomer = true;
+      }
+    } catch { /* non-blocking: CRM customer link is optional */ }
+
+    const created = await getJob(newId);
+    return ok({
+      ...created,
+      reopened_from: source.id,
+      copied_addon_cards: copiedAddonCards,
+      linked_customer: linkedCustomer,
+      sync_status: (result as any)?.sync_status,
+    });
   }],
 
   ['DELETE', /^\/api\/jobs\/([^/]+)$/, async ({ m }) => { await api('DELETE', `/api/v2/jobs/${m[1]}`); invalidate(''); return ok(); }],

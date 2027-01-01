@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useParams, useNavigate, Link } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { io, Socket } from 'socket.io-client';
-import { Plus, Receipt, Copy, Check, Image as ImageIcon, DollarSign, Archive, Trash2, ListTree, Link as LinkIcon, RefreshCw, Paperclip, Sparkles, Download, Upload, WifiOff, Wifi, CloudUpload, Briefcase, Calendar, Bot, FileText, Maximize2, X, LogOut, Eye, Lock, ExternalLink, AlertTriangle, Save, Tag as TagIcon } from 'lucide-react';
+import { Plus, Receipt, Copy, CopyPlus, Check, Image as ImageIcon, DollarSign, Archive, Trash2, ListTree, Link as LinkIcon, RefreshCw, Paperclip, Sparkles, Download, Upload, WifiOff, Wifi, CloudUpload, Briefcase, Calendar, Bot, FileText, Maximize2, X, LogOut, Eye, Lock, ExternalLink, AlertTriangle, Save, Tag as TagIcon } from 'lucide-react';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import JobInvoicePanel from '../components/invoice/JobInvoicePanel';
 import { motion, AnimatePresence } from 'motion/react';
@@ -15,6 +15,7 @@ import { formatInvoiceNumber, formatInvoiceSequence } from '../utils/invoice';
 import BudgetTrendChart from '../components/BudgetTrendChart';
 import AddonJobPanels from '../components/AddonJobPanels';
 import AssetsWorkspace from '../components/AssetsWorkspace';
+import ReopenJobModal from '../components/ReopenJobModal';
 import { listJobAttachments } from '../e2ee/attachments';
 import {
   enqueuePendingExpense,
@@ -213,6 +214,7 @@ export default function Job() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isWishlistModalOpen, setIsWishlistModalOpen] = useState(false);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
+  const [isReopenModalOpen, setIsReopenModalOpen] = useState(false);
   const [members, setMembers] = useState<any[]>([]);
   const [copied, setCopied] = useState(false);
   
@@ -440,6 +442,14 @@ export default function Job() {
   }, [id]);
 
   useEffect(() => {
+    setJob(null);
+    setExpenses([]);
+    setWishlistItems([]);
+    setSubscriptions([]);
+    setMembers([]);
+    setActiveTab('entries');
+    setMediaCount(0);
+    setIsReopenModalOpen(false);
     fetchJob();
     fetchExpenses();
     fetchWishlist();
@@ -1341,6 +1351,45 @@ export default function Job() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* ── Archived Job Banner ───────────────────────────────── */}
+      {Boolean(job.is_archived) && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 rounded-2xl border border-amber-500/25 bg-amber-500/10">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-amber-500/15 text-amber-300 shrink-0">
+              <Archive className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-amber-200">This job is archived</div>
+              <p className="text-xs text-amber-200/75 mt-0.5">
+                {job.created_by === user?.id
+                  ? 'Keep it archived for records, or open a fresh blank job prefilled with its client and addon details.'
+                  : 'This job has been archived by the owner.'}
+              </p>
+            </div>
+          </div>
+          {job.created_by === user?.id && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsReopenModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#7c3bed] hover:bg-[#6b33cc] text-white text-xs sm:text-sm font-medium shadow-md shadow-[#7c3bed]/20 transition-colors"
+              >
+                <CopyPlus className="w-4 h-4" />
+                <span>Open as New Job</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleArchiveJob}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-gray-200 text-xs sm:text-sm font-medium transition-colors"
+              >
+                <Archive className="w-4 h-4" />
+                <span>Unarchive</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
@@ -2565,6 +2614,18 @@ export default function Job() {
             </div>
           </motion.div>
         </div>
+      )}
+
+      {isReopenModalOpen && (
+        <ReopenJobModal
+          job={job}
+          token={token}
+          onClose={() => setIsReopenModalOpen(false)}
+          onCreated={(newJob) => {
+            setIsReopenModalOpen(false);
+            navigate(`/jobs/${newJob.id}`);
+          }}
+        />
       )}
 
     </div>
